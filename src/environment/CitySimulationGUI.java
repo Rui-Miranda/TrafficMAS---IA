@@ -241,7 +241,7 @@ public class CitySimulationGUI {
     private JButton btnManeuverLeft;
     private JButton btnManeuverRight;
     private JLabel lblVehicleActionFeedback;
-    private volatile String lastVehicleActionFeedback = "Nenhum veículo selecionado. Clique num veículo no mapa.";
+    private volatile String lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
 
     // Controlos em Lote de Frota
     private JButton btnBatchAdd5;
@@ -253,6 +253,7 @@ public class CitySimulationGUI {
     private JButton btnEmergencyUrgUp;
     private JButton btnEmergencyUrgDown;
     private JButton btnEmergencyToggleMission;
+    private volatile boolean updatingEmergencyCombo = false;
     private final AtomicLong totalYieldsInitiated = new AtomicLong(0);
     private final AtomicLong totalYieldsCompleted = new AtomicLong(0);
     private final AtomicLong totalYieldsUnsafe = new AtomicLong(0);
@@ -265,6 +266,9 @@ public class CitySimulationGUI {
     private JButton btnWeatherApply;
     private JButton btnRoadAutoMode;
     private JLabel lblTransitionNotice;
+    private volatile boolean updatingWeatherCombos = false;
+    private volatile boolean userModifiedRoadSelector = false;
+    private volatile boolean userModifiedWeatherSelector = false;
 
     // Executor assíncrono dedicado para garantir que ações JADE nunca bloqueiam o EDT do Swing
     private final ExecutorService guiActionExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -347,6 +351,7 @@ public class CitySimulationGUI {
             // Loop de simulação a ~30 FPS (ativo em modo gráfico)
             simulationTimer = new Timer(30, e -> {
                 tickCounter++;
+                WeatherEnvironmentManager.getInstance().updateSimulationTick();
                 int interCount = topology.getIntersectionCount();
                 metrics.TrafficMetricsCollector.getInstance().advanceSimulatedTime(0.03333333333333333);
 
@@ -376,6 +381,8 @@ public class CitySimulationGUI {
                 if (tickCounter % 10 == 0) {
                     refreshManualControlState();
                     refreshVehicleInspectionState();
+                    refreshEmergencyControlState();
+                    refreshWeatherControlState();
                 }
                 calculateFps();
                 updatePositions();
@@ -390,6 +397,7 @@ public class CitySimulationGUI {
      */
     public void stepSimulationOnce() {
         tickCounter++;
+        WeatherEnvironmentManager.getInstance().updateSimulationTick();
         int interCount = topology.getIntersectionCount();
         metrics.TrafficMetricsCollector.getInstance().advanceSimulatedTime(0.03333333333333333);
         if (!SimulationClock.isSimulatedMode()) {
@@ -417,33 +425,73 @@ public class CitySimulationGUI {
         cityPanel.addMouseListener(new MouseAdapter() {
             @Override
             public void mousePressed(MouseEvent e) {
-                handleCanvasClick(e.getX(), e.getY());
+                if (e.getButton() != MouseEvent.NOBUTTON && !SwingUtilities.isLeftMouseButton(e)) {
+                    return;
+                }
+                handleCanvasClick(e.getX(), e.getY(), e.getClickCount());
             }
         });
     }
 
     public void handleCanvasClick(int mouseX, int mouseY) {
+        handleCanvasClick(mouseX, mouseY, 1);
+    }
+
+    /**
+     * Trata eventos de clique no mapa respeitando zoom e separando clique simples (cruzamentos)
+     * de duplo clique (seleção e desseleção de veículos normais ou prioritários).
+     */
+    public void handleCanvasClick(int mouseX, int mouseY, int clickCount) {
         int worldX = (zoomScale != 1.0) ? (int) Math.round(mouseX / zoomScale) : mouseX;
         int worldY = (zoomScale != 1.0) ? (int) Math.round(mouseY / zoomScale) : mouseY;
 
-        // 1. Prioridade: Deteção de clique em veículo
-        VisualVehicle hitVehicle = hitTestVehicle(worldX, worldY);
-        if (hitVehicle != null) {
-            selectVehicle(hitVehicle.id);
-            return;
+        // 1. Duplo clique (2, 4, ...): alterna seleção/desseleção de veículo (normal ou prioritário)
+        if (clickCount >= 2 && (clickCount % 2 == 0)) {
+            VisualVehicle hitVehicle = hitTestVehicle(worldX, worldY);
+            if (hitVehicle != null) {
+                if (hitVehicle.id.equals(this.selectedVehicleId)) {
+                    clearVehicleSelection("Veículo " + hitVehicle.id + " desselecionado.");
+                } else {
+                    selectVehicle(hitVehicle.id);
+                }
+                return;
+            }
         }
 
-        // 2. Deteção de clique em cruzamento ou semáforo
-        int hitInter = hitTestIntersection(worldX, worldY);
-        if (hitInter >= 0) {
-            selectIntersection(hitInter);
-            return;
-        }
+        // 2. Clique simples (ou duplo clique fora de qualquer veículo): seleção de cruzamento / semáforo
+        if (clickCount == 1 || (clickCount >= 2 && (clickCount % 2 == 0))) {
+            int hitInter = hitTestIntersection(worldX, worldY);
+            if (hitInter >= 0) {
+                selectIntersection(hitInter);
+                return;
+            }
 
-        // 3. Fallback com coordenadas brutas (ex: HUD)
-        if (hitTestIntersection(mouseX, mouseY) >= 0) {
-            selectIntersection(hitTestIntersection(mouseX, mouseY));
+            // 3. Fallback com coordenadas brutas apenas para indicadores do HUD superior
+            if (mouseY <= 70 && hitTestIntersection(mouseX, mouseY) >= 0) {
+                selectIntersection(hitTestIntersection(mouseX, mouseY));
+            }
         }
+    }
+
+    /**
+     * Executa seleção ou desseleção por duplo clique nas coordenadas do canvas (respeitando o zoom ativo).
+     *
+     * @return O veículo atualmente selecionado após o duplo clique, ou {@code null} caso tenha sido desselecionado
+     *         ou nenhum veículo exista nessa posição.
+     */
+    public VisualVehicle toggleVehicleSelectionByDoubleClick(int mouseX, int mouseY) {
+        int worldX = (zoomScale != 1.0) ? (int) Math.round(mouseX / zoomScale) : mouseX;
+        int worldY = (zoomScale != 1.0) ? (int) Math.round(mouseY / zoomScale) : mouseY;
+        VisualVehicle hit = hitTestVehicle(worldX, worldY);
+        if (hit != null) {
+            if (hit.id.equals(this.selectedVehicleId)) {
+                clearVehicleSelection("Veículo " + hit.id + " desselecionado.");
+                return null;
+            }
+            selectVehicle(hit.id);
+            return hit;
+        }
+        return null;
     }
 
     private JPanel createCardPanel(String title) {
@@ -581,7 +629,7 @@ public class CitySimulationGUI {
         // 3. Vehicle Inspection & Action Card
         JPanel cardVehicle = createCardPanel("INSPEÇÃO & CONTROLO DO VEÍCULO");
 
-        lblSelectedVehicleInfo = new JLabel("<html><i>Nenhum veículo selecionado.</i><br><font color='#a0b0c5'>Clique diretamente numa viatura no mapa para inspecionar e comandar o agente.</font></html>");
+        lblSelectedVehicleInfo = new JLabel("<html><i>Nenhum veículo selecionado.</i><br><font color='#a0b0c5'>Faça duplo clique numa viatura no mapa para inspecionar e comandar o agente.</font></html>");
         lblSelectedVehicleInfo.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         lblSelectedVehicleInfo.setForeground(new Color(215, 225, 240));
         lblSelectedVehicleInfo.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -697,9 +745,8 @@ public class CitySimulationGUI {
         JPanel cardEmergency = createCardPanel("FROTA DE EMERGÊNCIA & PRIORIDADES");
 
         lblEmergencyStatus = new JLabel("<html><div style='width:280px;'>"
-                + "🚑 <b>Ambulância INEM</b> (Urg: <b>3</b>) — <font color='#50e380'>ATIVA</font><br>"
-                + "🚒 <b>Bombeiros Sapadores</b> (Urg: <b>4</b>) — <font color='#50e380'>ATIVA</font><br>"
-                + "🚓 <b>Polícia Segurança</b> (Urg: <b>2</b>) — <font color='#50e380'>ATIVA</font>"
+                + "<font color='#ffd746'><b>Ambulâncias:</b> 0 | <b>Bombeiros:</b> 0 | <b>Polícia:</b> 0</font><br>"
+                + "<i>A aguardar viaturas prioritárias...</i>"
                 + "</div></html>");
         lblEmergencyStatus.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         lblEmergencyStatus.setForeground(new Color(220, 230, 245));
@@ -783,35 +830,28 @@ public class CitySimulationGUI {
         cmbWeatherSelect.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         cmbWeatherSelect.setBackground(new Color(25, 30, 42));
         cmbWeatherSelect.setForeground(Color.WHITE);
+        cmbWeatherSelect.addActionListener(e -> {
+            if (!updatingWeatherCombos) {
+                userModifiedWeatherSelector = true;
+            }
+        });
 
         cmbRoadConditionSelect = new JComboBox<>(RoadCondition.values());
         cmbRoadConditionSelect.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         cmbRoadConditionSelect.setBackground(new Color(25, 30, 42));
         cmbRoadConditionSelect.setForeground(Color.WHITE);
+        cmbRoadConditionSelect.addActionListener(e -> {
+            if (!updatingWeatherCombos) {
+                userModifiedRoadSelector = true;
+            }
+        });
 
         btnWeatherApply = createSmallButton("Aplicar", new Color(35, 120, 200));
         btnRoadAutoMode = createSmallButton("Piso Auto", new Color(40, 150, 90));
 
-        btnWeatherApply.addActionListener(e -> {
-            WeatherType wt = (WeatherType) cmbWeatherSelect.getSelectedItem();
-            RoadCondition rc = (RoadCondition) cmbRoadConditionSelect.getSelectedItem();
-            guiActionExecutor.submit(() -> {
-                if (wt != null) {
-                    WeatherEnvironmentManager.getInstance().setWeather(wt);
-                }
-                if (rc != null && rc != WeatherEnvironmentManager.getInstance().getSnapshot().getRoadCondition()) {
-                    WeatherEnvironmentManager.getInstance().setManualRoadCondition(rc);
-                }
-                SwingUtilities.invokeLater(this::refreshWeatherControlState);
-            });
-        });
+        btnWeatherApply.addActionListener(e -> triggerApplyWeatherAsync());
 
-        btnRoadAutoMode.addActionListener(e -> {
-            guiActionExecutor.submit(() -> {
-                WeatherEnvironmentManager.getInstance().returnToAutomaticRoadMode();
-                SwingUtilities.invokeLater(this::refreshWeatherControlState);
-            });
-        });
+        btnRoadAutoMode.addActionListener(e -> triggerReturnRoadToAutoAsync());
 
         JLabel lblWeatherSkyTag = new JLabel("Céu:");
         lblWeatherSkyTag.setFont(new Font("Segoe UI", Font.BOLD, 10));
@@ -890,7 +930,7 @@ public class CitySimulationGUI {
         btnRemoveVehicle = new JButton("- Remover Veículo");
         btnRemoveVehicle.setFont(new Font("Segoe UI", Font.BOLD, 11));
         btnRemoveVehicle.setFocusPainted(false);
-        btnRemoveVehicle.addActionListener(e -> triggerRemoveNormalVehicleAsync());
+        btnRemoveVehicle.addActionListener(e -> triggerRemoveSelectedVehicleAsync());
 
         comboRemoveTarget = new JComboBox<>(new String[] { "Último Normal" });
         comboRemoveTarget.setFont(new Font("Segoe UI", Font.PLAIN, 10));
@@ -1354,14 +1394,48 @@ public class CitySimulationGUI {
     }
 
     /**
-     * Remove um veículo visual pelo seu ID (invocado na remoção dinâmica de frota).
+     * Remove um veículo visual pelo seu ID (invocado na remoção dinâmica de frota normal ou prioritária).
+     * Liberta eventuais veículos normais em cedência, impede reentrada automática e limpa seleção obsoleta.
      */
     public synchronized boolean removeVehicle(String vehicleId) {
         if (vehicleId == null) return false;
         VehicleControlGateway.getInstance().unregisterAgent(vehicleId);
+        VisualVehicle target = getVisualVehicle(vehicleId);
+        boolean wasEmergency = (target != null && target.isEmergency);
+        if (target != null) {
+            target.offMapStandby = false;
+            target.activeMission = false;
+            if (target.mission != null) {
+                target.mission.setState(EmergencyMission.MissionState.COMPLETED);
+            }
+        }
         boolean removed = vehicles.removeIf(v -> vehicleId.equals(v.id));
-        if (removed) {
+        if (wasEmergency || removed) {
+            for (VisualVehicle other : vehicles) {
+                if (vehicleId.equals(other.yieldingToEmergencyId)) {
+                    other.yieldingToEmergencyId = null;
+                    other.yieldRecorded = false;
+                    if (other.yieldState != VehicleYieldState.NORMAL_DRIVING) {
+                        other.yieldState = VehicleYieldState.RESUMING_ROUTE;
+                    }
+                }
+            }
+        }
+        boolean clearedSelection = false;
+        if (vehicleId.equals(this.selectedVehicleId)) {
+            this.selectedVehicleId = null;
+            this.lastVehicleActionFeedback = "Veículo " + vehicleId + " removido. Nenhum veículo selecionado.";
+            clearedSelection = true;
+        }
+        if (removed || clearedSelection) {
             refreshFleetControlState();
+            refreshVehicleInspectionState();
+            if (wasEmergency) {
+                refreshEmergencyControlState();
+            }
+            if (cityPanel != null) {
+                cityPanel.repaint();
+            }
         }
         return removed;
     }
@@ -1371,9 +1445,13 @@ public class CitySimulationGUI {
      */
     public synchronized void clearVehicles() {
         vehicles.clear();
+        this.selectedVehicleId = null;
+        this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
         spawnSequence.set(0);
         VehicleControlGateway.getInstance().clear();
         refreshFleetControlState();
+        refreshVehicleInspectionState();
+        refreshEmergencyControlState();
     }
 
     public List<VisualVehicle> getVisualVehiclesSnapshot() {
@@ -1410,8 +1488,10 @@ public class CitySimulationGUI {
             priorityCount = (int) vehicles.stream().filter(v -> v.isEmergency).count();
         }
 
+        final String activeSelectedId = this.selectedVehicleId;
+        final boolean hasSelectedRemovable = (activeSelectedId != null) && (getVisualVehicle(activeSelectedId) != null);
         final boolean canAdd = (normalCount < maxNormal);
-        final boolean canRemove = (normalCount > 0);
+        final boolean canRemove = (normalCount > 0) || hasSelectedRemovable;
         this.addVehicleEnabledFlag = canAdd;
         this.removeVehicleEnabledFlag = canRemove;
         final List<String> ids = (fleet.getAgentContainer() != null && !fleet.getActiveNormalVehicleIds().isEmpty())
@@ -1427,9 +1507,13 @@ public class CitySimulationGUI {
             }
             if (btnRemoveVehicle != null) {
                 btnRemoveVehicle.setEnabled(canRemove);
-                btnRemoveVehicle.setToolTipText(canRemove
-                        ? "Remover veículo normal selecionado e encerrar agente JADE"
-                        : "Sem veículos normais ativos para remover (0/" + maxNormal + ")");
+                if (hasSelectedRemovable) {
+                    btnRemoveVehicle.setToolTipText("Remover veículo selecionado no mapa (" + activeSelectedId + ") e encerrar agente JADE");
+                } else if (normalCount > 0) {
+                    btnRemoveVehicle.setToolTipText("Sem seleção no mapa: remover alvo do seletor (ou último normal) e encerrar agente JADE");
+                } else {
+                    btnRemoveVehicle.setToolTipText("Sem veículos ativos para remover (faça duplo clique num veículo no mapa ou adicione veículos normais)");
+                }
             }
             if (lblNormalCount != null) {
                 lblNormalCount.setText("Normais: " + normalCount + " / " + maxNormal + " (Máx: " + maxNormal + ")");
@@ -1450,8 +1534,10 @@ public class CitySimulationGUI {
                     for (String id : ids) {
                         comboRemoveTarget.addItem(id);
                     }
-                    if (prevSelected != null) {
+                    if (prevSelected != null && (prevSelected.equals("Último Normal") || ids.contains(prevSelected))) {
                         comboRemoveTarget.setSelectedItem(prevSelected);
+                    } else {
+                        comboRemoveTarget.setSelectedIndex(0);
                     }
                 } finally {
                     updatingComboItems = false;
@@ -1575,6 +1661,31 @@ public class CitySimulationGUI {
     }
 
     /**
+     * Executa remoção interativa do veículo selecionado no mapa (normal ou prioritário),
+     * ou do alvo alternativo do seletor caso nenhum veículo esteja selecionado, sem bloquear o EDT.
+     */
+    public void triggerRemoveSelectedVehicleAsync() {
+        final String mapSelected = this.selectedVehicleId;
+        final String comboTarget = getSelectedVehicleTargetForRemoval();
+        final String resolvedTarget = (mapSelected != null && getVisualVehicle(mapSelected) != null)
+                ? mapSelected
+                : comboTarget;
+
+        if (SwingUtilities.isEventDispatchThread()) {
+            lastPendingGuiTask = guiActionExecutor.submit(() -> {
+                performInteractiveRemoveSelectedVehicle(resolvedTarget);
+                SwingUtilities.invokeLater(() -> {
+                    refreshControlPanels();
+                    if (cityPanel != null) cityPanel.repaint();
+                });
+            });
+        } else {
+            performInteractiveRemoveSelectedVehicle(resolvedTarget);
+            refreshControlPanels();
+        }
+    }
+
+    /**
      * Executa remoção interativa de veículo normal sem bloquear o Event Dispatch Thread (EDT) do Swing.
      */
     public void triggerRemoveNormalVehicleAsync() {
@@ -1620,6 +1731,83 @@ public class CitySimulationGUI {
                 ok, addedId, fleet.getActiveNormalVehicleCount(), fleet.getActivePriorityVehicleCount(), msg);
         this.lastFleetActionMessage = res.message + " (Normais: " + res.activeNormalCount + "/" + fleet.getMaxNormalVehicles() + ")";
         refreshFleetControlState();
+        return res;
+    }
+
+    /**
+     * Operação síncrona de remoção interativa que remove o veículo selecionado no mapa (normal ou prioritário)
+     * ou, quando não existe seleção ativa no mapa, aplica o fallback seguro do seletor / último normal.
+     */
+    public FleetLifecycleManager.LifecycleOperationResult performInteractiveRemoveSelectedVehicle(String explicitTargetId) {
+        FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
+        String targetId = (explicitTargetId != null && !explicitTargetId.trim().isEmpty())
+                ? explicitTargetId.trim()
+                : null;
+        boolean usedMapSelection = false;
+
+        if (targetId == null && this.selectedVehicleId != null && getVisualVehicle(this.selectedVehicleId) != null) {
+            targetId = this.selectedVehicleId;
+            usedMapSelection = true;
+        } else if (targetId != null && targetId.equals(this.selectedVehicleId)) {
+            usedMapSelection = true;
+        }
+
+        if (targetId == null) {
+            targetId = getSelectedVehicleTargetForRemoval();
+        }
+
+        boolean isPriorityTarget = false;
+        if (targetId != null) {
+            VisualVehicle visualTarget = getVisualVehicle(targetId);
+            isPriorityTarget = fleet.isPriorityVehicle(targetId) || (visualTarget != null && visualTarget.isEmergency);
+        }
+
+        String removedId = null;
+        boolean ok = false;
+
+        if (isPriorityTarget && targetId != null) {
+            if (fleet.isPriorityVehicle(targetId)) {
+                ok = fleet.removePriorityVehicle(targetId);
+            } else {
+                // Fallback para modo GUI autónomo sem contentor JADE vinculado
+                int interCount = topology.getIntersectionCount();
+                for (int i = 0; i < interCount; i++) {
+                    IntersectionSafetyAuthority.getAuthority(i).cancelEmergencyRequestForRemovedVehicle(targetId);
+                }
+                ok = removeVehicle(targetId);
+            }
+            removedId = ok ? targetId : null;
+        } else if (targetId != null) {
+            ok = fleet.removeNormalVehicle(targetId);
+            removedId = ok ? targetId : null;
+        } else {
+            removedId = fleet.removeNormalVehicle();
+            ok = (removedId != null);
+        }
+
+        String msg;
+        if (ok && isPriorityTarget) {
+            msg = "Viatura prioritária removida: " + removedId;
+            this.lastFleetActionMessage = msg + " (Prioritários: " + fleet.getActivePriorityVehicleCount() + ")";
+        } else if (ok) {
+            msg = usedMapSelection
+                    ? ("Veículo selecionado removido: " + removedId)
+                    : ("Removido (sem seleção no mapa): " + removedId);
+            this.lastFleetActionMessage = msg + " (Normais: " + fleet.getActiveNormalVehicleCount() + "/" + fleet.getMaxNormalVehicles() + ")";
+        } else {
+            msg = "Sem veículos ativos para remover ou ID inválido.";
+            this.lastFleetActionMessage = msg;
+        }
+
+        FleetLifecycleManager.LifecycleOperationResult res = new FleetLifecycleManager.LifecycleOperationResult(
+                ok, removedId, fleet.getActiveNormalVehicleCount(), fleet.getActivePriorityVehicleCount(), msg);
+
+        refreshFleetControlState();
+        refreshEmergencyControlState();
+        refreshVehicleInspectionState();
+        if (cityPanel != null) {
+            cityPanel.repaint();
+        }
         return res;
     }
 
@@ -1884,7 +2072,8 @@ public class CitySimulationGUI {
     }
 
     public VisualVehicle hitTestVehicle(int worldX, int worldY) {
-        double minDistanceSq = 24.0 * 24.0;
+        double radius = Math.min(32.0, Math.max(24.0, 18.0 / Math.max(0.35, zoomScale)));
+        double minDistanceSq = radius * radius;
         VisualVehicle best = null;
         double bestDistSq = minDistanceSq;
         for (VisualVehicle v : vehicles) {
@@ -1914,25 +2103,42 @@ public class CitySimulationGUI {
     }
 
     public void selectVehicle(String vehicleId) {
-        this.selectedVehicleId = vehicleId;
         if (vehicleId != null) {
             VisualVehicle v = getVisualVehicle(vehicleId);
-            String cat = (v != null) ? v.category : "NORMAL";
-            this.lastVehicleActionFeedback = "Veículo " + vehicleId + " [" + cat + "] selecionado.";
+            if (v == null) {
+                // Não permite associar a seleção a um veículo que já não existe
+                this.selectedVehicleId = null;
+                this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
+            } else {
+                this.selectedVehicleId = vehicleId;
+                String cat = (v.category != null) ? v.category : "NORMAL";
+                this.lastVehicleActionFeedback = "Veículo " + vehicleId + " [" + cat + "] selecionado.";
+            }
         } else {
-            this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Clique num veículo no mapa.";
-        }
-        if (lblVehicleActionFeedback != null) {
-            lblVehicleActionFeedback.setText("Ação: " + lastVehicleActionFeedback);
+            this.selectedVehicleId = null;
+            this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
         }
         refreshVehicleInspectionState();
+        refreshFleetControlState();
         if (cityPanel != null) {
             cityPanel.repaint();
         }
     }
 
     public void clearVehicleSelection() {
-        selectVehicle(null);
+        clearVehicleSelection("Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.");
+    }
+
+    public void clearVehicleSelection(String feedbackMessage) {
+        this.selectedVehicleId = null;
+        this.lastVehicleActionFeedback = (feedbackMessage != null && !feedbackMessage.isEmpty())
+                ? feedbackMessage
+                : "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
+        refreshVehicleInspectionState();
+        refreshFleetControlState();
+        if (cityPanel != null) {
+            cityPanel.repaint();
+        }
     }
 
     public String getSelectedVehicleId() {
@@ -1944,39 +2150,46 @@ public class CitySimulationGUI {
     }
 
     public void refreshVehicleInspectionState() {
-        final String selId = this.selectedVehicleId;
-        final VisualVehicle v = (selId != null) ? getVisualVehicle(selId) : null;
+        String selId = this.selectedVehicleId;
+        VisualVehicle v = (selId != null) ? getVisualVehicle(selId) : null;
+        if (selId != null && v == null) {
+            // Limpa automaticamente qualquer referência órfã a veículo já removido
+            this.selectedVehicleId = null;
+            this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
+        }
+        final VisualVehicle currentVehicle = v;
 
         Runnable uiUpdater = () -> {
-            if (v != null) {
-                String cat = v.category;
+            if (currentVehicle != null) {
+                VisualVehicle vRef = currentVehicle;
+                String cat = vRef.category;
                 String status;
-                if (v.offMapStandby) {
-                    long remSec = Math.max(0L, (v.offMapReentryAtMillis - System.currentTimeMillis() + 999L) / 1000L);
+                if (vRef.offMapStandby) {
+                    long remSec = Math.max(0L, (vRef.offMapReentryAtMillis - System.currentTimeMillis() + 999L) / 1000L);
                     status = "Fora do Mapa (Nova ocorrência em ~" + remSec + "s)";
-                } else if (v.isEmergency && v.exitingMap) {
+                } else if (vRef.isEmergency && vRef.exitingMap) {
                     status = "A sair do mapa (Fim de missão)";
                 } else {
-                    status = v.inIntersection ? "No Cruzamento (A virar)" : (v.currentSpeed < 0.2 ? "Travado / Espera" : "Em Movimento");
+                    status = vRef.inIntersection ? "No Cruzamento (A virar)" : (vRef.currentSpeed < 0.2 ? "Travado / Espera" : "Em Movimento");
                 }
-                String speedStr = String.format(Locale.ROOT, "%.1f km/h", v.currentSpeed * 10.0);
-                String laneStr = (v.laneIndex == 0) ? "Exterior (Direita)" : "Interior (Esquerda)";
-                String origStr = "C" + (v.originIntersectionId + 1);
-                String destStr = "C" + (v.destinationIntersectionId + 1);
-                String intentStr = v.intent.name();
+                String speedStr = String.format(Locale.ROOT, "%.1f km/h", vRef.currentSpeed * 10.0);
+                String laneStr = (vRef.laneIndex == 0) ? "Exterior (Direita)" : "Interior (Esquerda)";
+                String origStr = "C" + (vRef.originIntersectionId + 1);
+                String destStr = "C" + (vRef.destinationIntersectionId + 1);
+                String intentStr = vRef.intent.name();
 
                 StringBuilder routeSb = new StringBuilder();
-                if (v.activeRoute != null && v.activeRoute.nodePath != null && !v.activeRoute.nodePath.isEmpty()) {
-                    for (int i = 0; i < v.activeRoute.nodePath.size(); i++) {
+                if (vRef.activeRoute != null && vRef.activeRoute.nodePath != null && !vRef.activeRoute.nodePath.isEmpty()) {
+                    for (int i = 0; i < vRef.activeRoute.nodePath.size(); i++) {
                         if (i > 0) routeSb.append(" -> ");
-                        routeSb.append("C").append(v.activeRoute.nodePath.get(i) + 1);
+                        routeSb.append("C").append(vRef.activeRoute.nodePath.get(i) + 1);
                     }
                 } else {
                     routeSb.append(origStr).append(" -> ").append(destStr);
                 }
 
                 if (lblSelectedVehicleInfo != null) {
-                    String html = "<html><b>Veículo:</b> <font color='#5fc3ff'>" + v.id + "</font> (" + cat + ") | <b>Velocidade:</b> " + speedStr + "<br>"
+                    String html = "<html><b>Veículo:</b> <font color='#5fc3ff'>" + vRef.id + "</font> (" + cat + ") | <b>Velocidade:</b> " + speedStr + "<br>"
                             + "<b>Faixa:</b> " + laneStr + " | <b>Estado:</b> " + status + "<br>"
                             + "<b>Origem:</b> " + origStr + " -> <b>Destino:</b> " + destStr + " | <b>Manobra:</b> " + intentStr + "<br>"
                             + "<b>Rota A*:</b> <font color='#ffd746'>" + routeSb + "</font></html>";
@@ -1988,14 +2201,14 @@ public class CitySimulationGUI {
                 if (btnManeuverStraight != null && !btnManeuverStraight.isEnabled()) btnManeuverStraight.setEnabled(true);
                 if (btnManeuverLeft != null && !btnManeuverLeft.isEnabled()) btnManeuverLeft.setEnabled(true);
                 if (btnManeuverRight != null && !btnManeuverRight.isEnabled()) btnManeuverRight.setEnabled(true);
-                if (comboDestination != null && v.destinationIntersectionId >= 0 && v.destinationIntersectionId < comboDestination.getItemCount()) {
-                    if (!comboDestination.hasFocus() && comboDestination.getSelectedIndex() != v.destinationIntersectionId) {
-                        comboDestination.setSelectedIndex(v.destinationIntersectionId);
+                if (comboDestination != null && vRef.destinationIntersectionId >= 0 && vRef.destinationIntersectionId < comboDestination.getItemCount()) {
+                    if (!comboDestination.hasFocus() && comboDestination.getSelectedIndex() != vRef.destinationIntersectionId) {
+                        comboDestination.setSelectedIndex(vRef.destinationIntersectionId);
                     }
                 }
             } else {
                 if (lblSelectedVehicleInfo != null) {
-                    String emptyHtml = "<html><i>Nenhum veículo selecionado.</i><br><font color='#a0b0c5'>Clique diretamente numa viatura no mapa para inspecionar e comandar o agente.</font></html>";
+                    String emptyHtml = "<html><i>Nenhum veículo selecionado.</i><br><font color='#a0b0c5'>Faça duplo clique numa viatura no mapa para inspecionar e comandar o agente.</font></html>";
                     if (!emptyHtml.equals(lblSelectedVehicleInfo.getText())) {
                         lblSelectedVehicleInfo.setText(emptyHtml);
                     }
@@ -2217,18 +2430,98 @@ public class CitySimulationGUI {
 
     public void refreshEmergencyControlState() {
         if (lblEmergencyStatus == null) return;
-        StringBuilder sb = new StringBuilder("<html><div style='width:280px;'>");
-        VisualVehicle amb = getVisualVehicle("Ambulancia_INEM_01");
-        VisualVehicle bomb = getVisualVehicle("Bombeiros_Sapadores_01");
-        VisualVehicle pol = getVisualVehicle("Viatura_Policia_01");
 
-        appendEmergencyLine(sb, "🚑 Ambulância INEM", amb, 3, true);
-        appendEmergencyLine(sb, "🚒 Bombeiros Sapadores", bomb, 4, true);
-        appendEmergencyLine(sb, "🚓 Polícia Segurança", pol, 2, false);
+        FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
+        boolean useFleetManager = (fleet.getAgentContainer() != null);
+
+        int ambulances = 0;
+        int fireTrucks = 0;
+        int police = 0;
+        final List<String> activePriorityIds = new ArrayList<>();
+
+        if (useFleetManager) {
+            ambulances = fleet.getActiveAmbulanceCount();
+            fireTrucks = fleet.getActiveFireTruckCount();
+            police = fleet.getActivePoliceCount();
+            activePriorityIds.addAll(fleet.getActivePriorityVehicleIds());
+        } else {
+            for (VisualVehicle vv : vehicles) {
+                if (vv.isEmergency) {
+                    activePriorityIds.add(vv.id);
+                    String norm = FleetLifecycleManager.normalizePriorityCategory(vv.category, vv.id);
+                    if ("AMBULANCE".equals(norm)) ambulances++;
+                    else if ("FIRE_TRUCK".equals(norm)) fireTrucks++;
+                    else if ("POLICE".equals(norm)) police++;
+                }
+            }
+            java.util.Collections.sort(activePriorityIds);
+        }
+
+        StringBuilder sb = new StringBuilder("<html><div style='width:280px;'>");
+        sb.append("<font color='#ffd746'><b>Ambulâncias:</b> ").append(ambulances)
+          .append(" | <b>Bombeiros:</b> ").append(fireTrucks)
+          .append(" | <b>Polícia:</b> ").append(police).append("</font>");
+
+        if (activePriorityIds.isEmpty()) {
+            sb.append("<br><i>Nenhuma viatura prioritária ativa na frota.</i>");
+        } else {
+            for (String pid : activePriorityIds) {
+                VisualVehicle vv = getVisualVehicle(pid);
+                String cat = useFleetManager
+                        ? FleetLifecycleManager.normalizePriorityCategory(fleet.getPriorityVehicleCategory(pid), pid)
+                        : FleetLifecycleManager.normalizePriorityCategory(vv != null ? vv.category : null, pid);
+                String displayLabel = formatEmergencyDisplayLabel(pid, cat);
+                int urg = (vv != null) ? vv.urgencyLevel : 3;
+                boolean missionActive = (vv != null && vv.activeMission);
+                String stateHtml = missionActive
+                        ? "<font color='#50e380'>ATIVA</font>"
+                        : "<font color='#e35050'>INATIVA</font>";
+                sb.append("<br>").append(displayLabel)
+                  .append(" (Urg: <b>").append(urg).append("</b>) — ").append(stateHtml);
+            }
+        }
         sb.append("</div></html>");
 
         final String statusHtml = sb.toString();
-        Runnable r = () -> lblEmergencyStatus.setText(statusHtml);
+        final boolean hasAnyPriority = !activePriorityIds.isEmpty();
+
+        Runnable r = () -> {
+            if (!statusHtml.equals(lblEmergencyStatus.getText())) {
+                lblEmergencyStatus.setText(statusHtml);
+            }
+            if (cmbEmergencySelect != null && !updatingEmergencyCombo) {
+                boolean needsComboUpdate = (cmbEmergencySelect.getItemCount() != activePriorityIds.size());
+                if (!needsComboUpdate) {
+                    for (int i = 0; i < activePriorityIds.size(); i++) {
+                        if (!activePriorityIds.get(i).equals(cmbEmergencySelect.getItemAt(i))) {
+                            needsComboUpdate = true;
+                            break;
+                        }
+                    }
+                }
+                if (needsComboUpdate) {
+                    updatingEmergencyCombo = true;
+                    try {
+                        Object prevSel = cmbEmergencySelect.getSelectedItem();
+                        cmbEmergencySelect.removeAllItems();
+                        for (String id : activePriorityIds) {
+                            cmbEmergencySelect.addItem(id);
+                        }
+                        if (prevSel != null && activePriorityIds.contains(prevSel)) {
+                            cmbEmergencySelect.setSelectedItem(prevSel);
+                        } else if (!activePriorityIds.isEmpty()) {
+                            cmbEmergencySelect.setSelectedIndex(0);
+                        }
+                    } finally {
+                        updatingEmergencyCombo = false;
+                    }
+                }
+                cmbEmergencySelect.setEnabled(hasAnyPriority);
+            }
+            if (btnEmergencyUrgUp != null) btnEmergencyUrgUp.setEnabled(hasAnyPriority);
+            if (btnEmergencyUrgDown != null) btnEmergencyUrgDown.setEnabled(hasAnyPriority);
+            if (btnEmergencyToggleMission != null) btnEmergencyToggleMission.setEnabled(hasAnyPriority);
+        };
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(r);
         } else {
@@ -2236,13 +2529,83 @@ public class CitySimulationGUI {
         }
     }
 
-    private void appendEmergencyLine(StringBuilder sb, String label, VisualVehicle v, int defaultUrg, boolean appendLineBreak) {
-        int urg = (v != null) ? v.urgencyLevel : defaultUrg;
-        boolean active = (v == null || v.activeMission);
-        String state = active ? "<font color='#50e380'>ATIVA</font>" : "<font color='#e35050'>INATIVA</font>";
-        sb.append(label).append(" (Urg: <b>").append(urg).append("</b>) — ").append(state);
-        if (appendLineBreak) {
-            sb.append("<br>");
+    private String formatEmergencyDisplayLabel(String vehicleId, String normalizedCategory) {
+        if ("AMBULANCE".equals(normalizedCategory)) {
+            return "🚑 " + ("Ambulancia_INEM_01".equals(vehicleId) ? "Ambulância INEM" : vehicleId);
+        }
+        if ("FIRE_TRUCK".equals(normalizedCategory)) {
+            return "🚒 " + ("Bombeiros_Sapadores_01".equals(vehicleId) ? "Bombeiros Sapadores" : vehicleId);
+        }
+        if ("POLICE".equals(normalizedCategory)) {
+            return "🚓 " + ("Viatura_Policia_01".equals(vehicleId) ? "Polícia Segurança" : vehicleId);
+        }
+        return "🚨 " + vehicleId;
+    }
+
+    /**
+     * Aplica a seleção meteorológica do painel lateral sem ativar indevidamente o modo manual de piso
+     * quando o utilizador alterou apenas o seletor do céu.
+     */
+    public void applyWeatherControlSelection() {
+        WeatherType wt = (cmbWeatherSelect != null) ? (WeatherType) cmbWeatherSelect.getSelectedItem() : null;
+        RoadCondition rc = (cmbRoadConditionSelect != null) ? (RoadCondition) cmbRoadConditionSelect.getSelectedItem() : null;
+        boolean explicitRoadOverride = this.userModifiedRoadSelector;
+        this.userModifiedWeatherSelector = false;
+        this.userModifiedRoadSelector = false;
+
+        WeatherEnvironmentManager wem = WeatherEnvironmentManager.getInstance();
+        if (wt != null) {
+            wem.setWeather(wt);
+        }
+        if (explicitRoadOverride && rc != null) {
+            wem.setManualRoadCondition(rc);
+        }
+        refreshWeatherControlState();
+    }
+
+    /**
+     * Restaura o modo automático de convergência do piso a partir do painel lateral.
+     */
+    public void returnRoadToAutomaticModeFromGui() {
+        this.userModifiedRoadSelector = false;
+        this.userModifiedWeatherSelector = false;
+        WeatherEnvironmentManager.getInstance().returnToAutomaticRoadMode();
+        refreshWeatherControlState();
+    }
+
+    public void triggerApplyWeatherAsync() {
+        if (SwingUtilities.isEventDispatchThread()) {
+            final WeatherType wt = (cmbWeatherSelect != null) ? (WeatherType) cmbWeatherSelect.getSelectedItem() : null;
+            final RoadCondition rc = (cmbRoadConditionSelect != null) ? (RoadCondition) cmbRoadConditionSelect.getSelectedItem() : null;
+            final boolean explicitRoadOverride = this.userModifiedRoadSelector;
+            this.userModifiedWeatherSelector = false;
+            this.userModifiedRoadSelector = false;
+
+            lastPendingGuiTask = guiActionExecutor.submit(() -> {
+                WeatherEnvironmentManager wem = WeatherEnvironmentManager.getInstance();
+                if (wt != null) {
+                    wem.setWeather(wt);
+                }
+                if (explicitRoadOverride && rc != null) {
+                    wem.setManualRoadCondition(rc);
+                }
+                SwingUtilities.invokeLater(this::refreshWeatherControlState);
+            });
+        } else {
+            applyWeatherControlSelection();
+        }
+    }
+
+    public void triggerReturnRoadToAutoAsync() {
+        this.userModifiedRoadSelector = false;
+        this.userModifiedWeatherSelector = false;
+        if (SwingUtilities.isEventDispatchThread()) {
+            lastPendingGuiTask = guiActionExecutor.submit(() -> {
+                WeatherEnvironmentManager.getInstance().returnToAutomaticRoadMode();
+                SwingUtilities.invokeLater(this::refreshWeatherControlState);
+            });
+        } else {
+            returnRoadToAutomaticModeFromGui();
         }
     }
 
@@ -2262,8 +2625,11 @@ public class CitySimulationGUI {
         if (inTrans) {
             double rem = WeatherEnvironmentManager.getInstance().getRemainingTransitionSec();
             RoadCondition target = WeatherEnvironmentManager.getInstance().getTransitionTargetRoad();
-            transStr = String.format(Locale.ROOT, "Transição: a secar para %s (%.1fs rest.)",
-                    (target != null ? target.getDisplayName() : "Seco"), rem);
+            String verb = (snap.getRoadCondition() == RoadCondition.SNOW_COVERED || snap.getRoadCondition() == RoadCondition.ICY)
+                    ? "a derreter para"
+                    : "a secar para";
+            transStr = String.format(Locale.ROOT, "Transição: %s %s (%.1fs rest.)",
+                    verb, (target != null ? target.getDisplayName() : "Piso Seco"), rem);
             transColor = new Color(245, 180, 50);
         } else {
             transStr = snap.isManualRoadOverride() ? "Modo Piso: Sob Controlo Manual" : "Transição: Estável";
@@ -2271,10 +2637,31 @@ public class CitySimulationGUI {
         }
 
         Runnable r = () -> {
-            lblWeatherStatus.setText(statusStr);
+            if (!statusStr.equals(lblWeatherStatus.getText())) {
+                lblWeatherStatus.setText(statusStr);
+            }
             if (lblTransitionNotice != null) {
-                lblTransitionNotice.setText(transStr);
+                if (!transStr.equals(lblTransitionNotice.getText())) {
+                    lblTransitionNotice.setText(transStr);
+                }
                 lblTransitionNotice.setForeground(transColor);
+            }
+            if (!updatingWeatherCombos) {
+                updatingWeatherCombos = true;
+                try {
+                    if (cmbWeatherSelect != null && !userModifiedWeatherSelector
+                            && !cmbWeatherSelect.isPopupVisible()
+                            && cmbWeatherSelect.getSelectedItem() != snap.getWeatherType()) {
+                        cmbWeatherSelect.setSelectedItem(snap.getWeatherType());
+                    }
+                    if (cmbRoadConditionSelect != null && !userModifiedRoadSelector
+                            && !cmbRoadConditionSelect.isPopupVisible()
+                            && cmbRoadConditionSelect.getSelectedItem() != snap.getRoadCondition()) {
+                        cmbRoadConditionSelect.setSelectedItem(snap.getRoadCondition());
+                    }
+                } finally {
+                    updatingWeatherCombos = false;
+                }
             }
         };
 

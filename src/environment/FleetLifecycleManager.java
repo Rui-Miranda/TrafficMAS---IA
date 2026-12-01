@@ -51,6 +51,7 @@ public final class FleetLifecycleManager {
     private volatile AgentContainer activeContainer = null;
     private final Map<String, AgentController> normalControllers = new ConcurrentHashMap<>();
     private final Map<String, AgentController> priorityControllers = new ConcurrentHashMap<>();
+    private final Map<String, String> priorityCategories = new ConcurrentHashMap<>();
     private final Map<String, AgentController> infrastructureControllers = new ConcurrentHashMap<>();
 
     /** Registo em tempo real alimentado diretamente por setup() / takeDown() dos agentes JADE */
@@ -102,6 +103,7 @@ public final class FleetLifecycleManager {
     public synchronized void reset() {
         normalControllers.clear();
         priorityControllers.clear();
+        priorityCategories.clear();
         infrastructureControllers.clear();
         liveJadeAgentsByType.clear();
         sequenceCounter.set(0);
@@ -313,6 +315,10 @@ public final class FleetLifecycleManager {
         return true;
     }
 
+    public boolean isJadeAgentAliveInContainer(String localName) {
+        return isJadeAgentStillPresent(localName);
+    }
+
     private boolean isJadeAgentStillPresent(String localName) {
         if (activeContainer == null || localName == null) {
             return false;
@@ -355,6 +361,133 @@ public final class FleetLifecycleManager {
         return list;
     }
 
+    public boolean isNormalVehicle(String vehicleId) {
+        return vehicleId != null && normalControllers.containsKey(vehicleId);
+    }
+
+    public boolean isPriorityVehicle(String vehicleId) {
+        return vehicleId != null && priorityControllers.containsKey(vehicleId);
+    }
+
+    public String getPriorityVehicleCategory(String vehicleId) {
+        if (vehicleId == null) return null;
+        return priorityCategories.get(vehicleId);
+    }
+
+    public static String normalizePriorityCategory(String category, String vehicleId) {
+        if (category != null && !category.trim().isEmpty()) {
+            String upper = category.trim().toUpperCase(Locale.ROOT);
+            if (upper.equals("AMBULANCE") || upper.equals("AMBULANCIA")) return "AMBULANCE";
+            if (upper.equals("FIRE_TRUCK") || upper.equals("BOMBEIROS") || upper.equals("FIRE")) return "FIRE_TRUCK";
+            if (upper.equals("POLICE") || upper.equals("POLICIA")) return "POLICE";
+            return upper;
+        }
+        if (vehicleId != null) {
+            String lower = vehicleId.toLowerCase(Locale.ROOT);
+            if (lower.contains("bombeir") || lower.contains("fire")) return "FIRE_TRUCK";
+            if (lower.contains("polici")) return "POLICE";
+            if (lower.contains("ambul")) return "AMBULANCE";
+        }
+        return "AMBULANCE";
+    }
+
+    public int getPriorityVehicleCountByCategory(String category) {
+        String normalizedTarget = normalizePriorityCategory(category, null);
+        int count = 0;
+        for (Map.Entry<String, String> entry : priorityCategories.entrySet()) {
+            if (priorityControllers.containsKey(entry.getKey())
+                    && normalizedTarget.equals(entry.getValue())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public int getActiveAmbulanceCount() {
+        return getPriorityVehicleCountByCategory("AMBULANCE");
+    }
+
+    public int getActiveFireTruckCount() {
+        return getPriorityVehicleCountByCategory("FIRE_TRUCK");
+    }
+
+    public int getActivePoliceCount() {
+        return getPriorityVehicleCountByCategory("POLICE");
+    }
+
+    public Map<String, Integer> getPriorityCountsByCategory() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        counts.put("AMBULANCE", getActiveAmbulanceCount());
+        counts.put("FIRE_TRUCK", getActiveFireTruckCount());
+        counts.put("POLICE", getActivePoliceCount());
+        return counts;
+    }
+
+    /**
+     * Remove de forma controlada um veículo prioritário específico (Ambulância, Bombeiros ou Polícia),
+     * encerrando o respetivo agente JADE (EmergencyVehicleAgent), libertando preempções semafóricas
+     * e missões ativas, limpando registos no Gateway/DF e removendo a viatura da simulação e da GUI.
+     *
+     * @param vehicleId Identificador do veículo prioritário a remover
+     * @return {@code true} se o veículo prioritário foi removido com sucesso; {@code false} caso contrário
+     */
+    public synchronized boolean removePriorityVehicle(String vehicleId) {
+        if (vehicleId == null) {
+            return false;
+        }
+        AgentController controller = priorityControllers.remove(vehicleId);
+        if (controller == null) {
+            return false;
+        }
+        priorityCategories.remove(vehicleId);
+
+        // 1. Sinaliza o agente antes de encerrar para cancelar a missão e evitar novos envios FIPA
+        jade.core.Agent liveAgent = VehicleControlGateway.getInstance().getAgent(vehicleId);
+        if (liveAgent instanceof agents.EmergencyVehicleAgent) {
+            ((agents.EmergencyVehicleAgent) liveAgent).prepareForRemoval();
+        }
+
+        // 2. Liberta imediatamente qualquer pedido de preempção ativo ou em fila em todos os cruzamentos
+        int interCount = NetworkTopologyConfig.getActive().getIntersectionCount();
+        for (int i = 0; i < interCount; i++) {
+            IntersectionSafetyAuthority.getAuthority(i).cancelEmergencyRequestForRemovedVehicle(vehicleId);
+        }
+
+        // 3. Limpa registos internos e do Gateway
+        liveJadeAgentsByType.remove(vehicleId);
+        VehicleControlGateway.getInstance().unregisterAgent(vehicleId);
+
+        // 4. Remove do motor físico/visual (impede reentrada automática e liberta veículos em cedência)
+        CitySimulationGUI gui = CitySimulationGUI.peekInstance();
+        if (gui != null) {
+            gui.removeVehicle(vehicleId);
+        }
+
+        // 5. Encerra o agente JADE de forma controlada (invoca takeDown e desregista do DF/AMS)
+        try {
+            controller.kill();
+        } catch (Throwable ignored) {
+            // O agente pode já estar em processo de encerramento
+        }
+        return true;
+    }
+
+    /**
+     * Remove qualquer veículo gerido pelo seu identificador, quer pertença à frota normal ou prioritária.
+     */
+    public synchronized boolean removeVehicle(String vehicleId) {
+        if (vehicleId == null) {
+            return false;
+        }
+        if (normalControllers.containsKey(vehicleId)) {
+            return removeNormalVehicle(vehicleId);
+        }
+        if (priorityControllers.containsKey(vehicleId)) {
+            return removePriorityVehicle(vehicleId);
+        }
+        return false;
+    }
+
     /**
      * Cria e inicia um veículo prioritário (EmergencyVehicleAgent) fora do limite de 50 veículos normais.
      *
@@ -378,25 +511,28 @@ public final class FleetLifecycleManager {
             throw new IllegalStateException("Nenhum AgentContainer JADE está associado ao FleetLifecycleManager.");
         }
 
+        String normalizedCategory = normalizePriorityCategory(category, vehicleId);
         String road = (direction == 0 || direction == 1) ? "NS" : "EW";
-        Color color = resolvePriorityColor(category);
+        Color color = resolvePriorityColor(normalizedCategory);
         int slotIndex = 100 + priorityControllers.size();
 
         CitySimulationGUI gui = CitySimulationGUI.getInstance();
-        gui.spawnVehicleSafely(vehicleId, direction, color, true, category, slotIndex);
+        gui.spawnVehicleSafely(vehicleId, direction, color, true, normalizedCategory, slotIndex);
 
         try {
             AgentController controller = activeContainer.createNewAgent(
                     vehicleId,
                     "agents.EmergencyVehicleAgent",
-                    new Object[] { road, direction, category, urgencyLevel, activeMission }
+                    new Object[] { road, direction, normalizedCategory, urgencyLevel, activeMission }
             );
             priorityControllers.put(vehicleId, controller);
+            priorityCategories.put(vehicleId, normalizedCategory);
             liveJadeAgentsByType.put(vehicleId, "EmergencyVehicleAgent");
             controller.start();
             return true;
         } catch (Exception e) {
             priorityControllers.remove(vehicleId);
+            priorityCategories.remove(vehicleId);
             liveJadeAgentsByType.remove(vehicleId);
             gui.removeVehicle(vehicleId);
             System.err.println("[FleetLifecycleManager] Erro ao criar EmergencyVehicleAgent " + vehicleId + ": " + e.getMessage());

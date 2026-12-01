@@ -85,6 +85,7 @@ public class EmergencyVehicleAgent extends Agent {
     private boolean exitingMap = false;
     private int exitDirection = -1;
     private boolean wasOffMapStandby = false;
+    private volatile boolean terminating = false;
     private final ManhattanHeuristic heuristic = new ManhattanHeuristic();
 
     @Override
@@ -215,6 +216,18 @@ public class EmergencyVehicleAgent extends Agent {
         }
     }
 
+    /**
+     * Marca o agente como em encerramento controlado antes de controller.kill(),
+     * cancelando de imediato a missão e impedindo novas emissões FIPA durante o shutdown.
+     */
+    public void prepareForRemoval() {
+        this.terminating = true;
+        this.activeMission = false;
+        if (this.mission != null) {
+            this.mission.setState(EmergencyMission.MissionState.COMPLETED);
+        }
+    }
+
     private void registarNoDF() {
         DFAgentDescription dfd = new DFAgentDescription();
         dfd.setName(getAID());
@@ -237,7 +250,7 @@ public class EmergencyVehicleAgent extends Agent {
     }
 
     private void gerirNavegacaoECruzamento() {
-        if (environment.SimulationClock.isSimulatedMode()) {
+        if (terminating || environment.SimulationClock.isSimulatedMode()) {
             return;
         }
         VehiclePerception p = VehicleControlGateway.getInstance().getLatestPerception(getLocalName());
@@ -885,6 +898,23 @@ public class EmergencyVehicleAgent extends Agent {
 
     @Override
     protected void takeDown() {
+        this.terminating = true;
+        this.activeMission = false;
+        if (this.mission != null) {
+            this.mission.setState(EmergencyMission.MissionState.COMPLETED);
+        }
+        try {
+            int interCount = NetworkTopologyConfig.getActive().getIntersectionCount();
+            for (int i = 0; i < interCount; i++) {
+                environment.IntersectionSafetyAuthority.getAuthority(i)
+                        .cancelEmergencyRequestForRemovedVehicle(getLocalName());
+            }
+        } catch (Throwable ignored) {}
+        this.currentTargetIntersection = -1;
+        this.currentTargetAxis = -1;
+        this.lookaheadTargetIntersection = -1;
+        this.lookaheadTargetAxis = -1;
+
         FleetLifecycleManager.getInstance().unregisterLiveJadeAgent(getLocalName());
         VehicleControlGateway.getInstance().unregisterAgent(getLocalName());
         CitySimulationGUI gui = CitySimulationGUI.peekInstance();
@@ -895,7 +925,7 @@ public class EmergencyVehicleAgent extends Agent {
             DFService.deregister(this);
             System.out.println("[EmergencyVehicleAgent] Viatura " + getLocalName() + " desregistada do DF.");
         } catch (FIPAException fe) {
-            fe.printStackTrace();
+            // Pode já ter sido desregistada durante encerramento controlado
         }
     }
 }

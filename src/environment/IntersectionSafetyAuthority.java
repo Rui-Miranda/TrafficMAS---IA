@@ -1050,12 +1050,36 @@ public class IntersectionSafetyAuthority {
             concluirEmergenciaAtual();
         } else {
             // Se estava na fila mas foi desimpedida
-            EmergencyRequest req = activeRequestsByVehicle.get(vehicleId);
+            EmergencyRequest req = activeRequestsByVehicle.remove(vehicleId);
             if (req != null) {
                 req.setStatus(EmergencyStatus.CONCLUIDO);
                 emergencyQueue.remove(req);
             }
         }
+    }
+
+    /**
+     * Cancela e liberta de forma silenciosa e segura qualquer pedido de preempção ativo ou em fila
+     * associado a uma viatura prioritária removida dinamicamente da simulação.
+     * Não regista eventos artificiais de travessia concluída nos cruzamentos onde a viatura não tinha pedido.
+     */
+    public synchronized boolean cancelEmergencyRequestForRemovedVehicle(String vehicleId) {
+        if (vehicleId == null) {
+            return false;
+        }
+        if (currentlyServingEmergency != null && currentlyServingEmergency.vehicleId.equals(vehicleId)) {
+            System.out.println("[IntersectionSafetyAuthority C" + (intersectionIndex + 1)
+                    + "] Viatura prioritária " + vehicleId + " removida da simulação. A libertar preempção com segurança.");
+            concluirEmergenciaAtual();
+            return true;
+        }
+        EmergencyRequest req = activeRequestsByVehicle.remove(vehicleId);
+        if (req != null) {
+            req.setStatus(EmergencyStatus.CONCLUIDO);
+            emergencyQueue.remove(req);
+            return true;
+        }
+        return false;
     }
 
     /**
