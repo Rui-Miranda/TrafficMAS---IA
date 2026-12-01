@@ -447,8 +447,15 @@ public class CitySimulationGUI {
     }
 
     private JPanel createCardPanel(String title) {
-        JPanel panel = new JPanel();
+        JPanel panel = new JPanel() {
+            @Override
+            public Dimension getMaximumSize() {
+                Dimension pref = getPreferredSize();
+                return new Dimension(410, pref.height);
+            }
+        };
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setAlignmentX(Component.LEFT_ALIGNMENT);
         panel.setBackground(new Color(34, 42, 54));
         TitledBorder border = BorderFactory.createTitledBorder(
                 BorderFactory.createLineBorder(new Color(65, 80, 105), 1),
@@ -459,7 +466,6 @@ public class CitySimulationGUI {
                 new Color(255, 205, 70)
         );
         panel.setBorder(BorderFactory.createCompoundBorder(border, new EmptyBorder(5, 7, 7, 7)));
-        panel.setMaximumSize(new Dimension(410, 32767));
         return panel;
     }
 
@@ -487,29 +493,8 @@ public class CitySimulationGUI {
         lateralDashboardPanel.setBackground(new Color(24, 30, 40));
         lateralDashboardPanel.setBorder(new EmptyBorder(8, 8, 8, 8));
 
-        // 1. Header Card (ML Status + Zoom)
+        // 1. Header Card (Zoom)
         JPanel cardHeader = createCardPanel("SISTEMA & AMBIENTE");
-
-        JLabel lblTitle = new JLabel("TRAFFICMAS — CONTROLO OPERACIONAL");
-        lblTitle.setFont(new Font("Segoe UI", Font.BOLD, 11));
-        lblTitle.setForeground(Color.WHITE);
-        lblTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
-
-        JPanel mlBannerPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
-        mlBannerPanel.setBackground(new Color(55, 42, 20));
-        mlBannerPanel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(230, 160, 30), 1),
-                new EmptyBorder(2, 5, 2, 5)));
-        mlBannerPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JLabel lblMl = new JLabel("ML 3×3 — Validação Pendente (Modelo 2x2 Preservado)");
-        lblMl.setFont(new Font("Segoe UI", Font.BOLD, 10));
-        lblMl.setForeground(new Color(255, 205, 80));
-        mlBannerPanel.add(lblMl);
-
-        JLabel lblJadeCount = new JLabel("Agentes JADE: 73 (50 Normais | 3 Prioritários | 18 Semáforos | 2 Centrais)");
-        lblJadeCount.setFont(new Font("Segoe UI", Font.PLAIN, 10));
-        lblJadeCount.setForeground(new Color(180, 200, 225));
-        lblJadeCount.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         // Zoom Toolbar
         JPanel zoomRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
@@ -546,12 +531,6 @@ public class CitySimulationGUI {
         zoomRow.add(btnZoomIn);
         zoomRow.add(btnZoomFit);
 
-        cardHeader.add(lblTitle);
-        cardHeader.add(Box.createVerticalStrut(4));
-        cardHeader.add(mlBannerPanel);
-        cardHeader.add(Box.createVerticalStrut(4));
-        cardHeader.add(lblJadeCount);
-        cardHeader.add(Box.createVerticalStrut(6));
         cardHeader.add(zoomRow);
 
         // 2. Fleet Management Card
@@ -568,7 +547,6 @@ public class CitySimulationGUI {
         fleetBtnRow1.setAlignmentX(Component.LEFT_ALIGNMENT);
         fleetBtnRow1.add(btnAddVehicle);
         fleetBtnRow1.add(btnRemoveVehicle);
-        fleetBtnRow1.add(comboRemoveTarget);
 
         JPanel fleetBtnRow2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         fleetBtnRow2.setOpaque(false);
@@ -588,6 +566,7 @@ public class CitySimulationGUI {
 
         fleetBtnRow2.add(btnBatchAdd5);
         fleetBtnRow2.add(btnBatchRemove5);
+        fleetBtnRow2.add(comboRemoveTarget);
 
         lblFleetFeedback.setAlignmentX(Component.LEFT_ALIGNMENT);
 
@@ -715,14 +694,13 @@ public class CitySimulationGUI {
         cardSemaphore.add(lblManualStatus);
 
         // 5. Emergency Status Card (Fase 6.3)
-        JPanel cardEmergency = createCardPanel("FROTA DE EMERGÊNCIA & PRIORIDADES (Fase 6.3)");
+        JPanel cardEmergency = createCardPanel("FROTA DE EMERGÊNCIA & PRIORIDADES");
 
-        lblEmergencyStatus = new JLabel("<html>"
-                + "🚑 <b>Ambulância INEM</b>: Urgência 3 | Estado: <font color='#50e380'>ATIVA</font><br>"
-                + "🚒 <b>Bombeiros Sapadores</b>: Urgência 4 | Estado: <font color='#50e380'>ATIVA</font><br>"
-                + "🚓 <b>Polícia Segurança</b>: Urgência 2 | Estado: <font color='#50e380'>ATIVA</font><br>"
-                + "<font color='#5fc3ff'>Cedências Físicas: <b>0</b> concluídas | <b>0</b> ativas</font>"
-                + "</html>");
+        lblEmergencyStatus = new JLabel("<html><div style='width:280px;'>"
+                + "🚑 <b>Ambulância INEM</b> (Urg: <b>3</b>) — <font color='#50e380'>ATIVA</font><br>"
+                + "🚒 <b>Bombeiros Sapadores</b> (Urg: <b>4</b>) — <font color='#50e380'>ATIVA</font><br>"
+                + "🚓 <b>Polícia Segurança</b> (Urg: <b>2</b>) — <font color='#50e380'>ATIVA</font>"
+                + "</div></html>");
         lblEmergencyStatus.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         lblEmergencyStatus.setForeground(new Color(220, 230, 245));
         lblEmergencyStatus.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -780,9 +758,9 @@ public class CitySimulationGUI {
         cardEmergency.add(emergCtrlRow);
 
         // 6. Meteorologia & Condições do Piso Card (Fase 6.4)
-        JPanel cardWeather = createCardPanel("METEOROLOGIA & CONDIÇÕES DA VIA (Fase 6.4)");
+        JPanel cardWeather = createCardPanel("METEOROLOGIA & CONDIÇÕES DA VIA");
 
-        lblWeatherStatus = new JLabel("<html><b>Meteorologia:</b> Céu Limpo | <b>Piso:</b> Seco [Auto]<br><font color='#72d572'>Atrito: 1.00 | Velocidade Segura: 100%</font></html>");
+        lblWeatherStatus = new JLabel("<html><b>Meteorologia:</b> Céu Limpo | <b>Piso:</b> Piso Seco [Auto]</html>");
         lblWeatherStatus.setFont(new Font("Segoe UI", Font.PLAIN, 10));
         lblWeatherStatus.setForeground(new Color(220, 230, 245));
         lblWeatherStatus.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -792,6 +770,7 @@ public class CitySimulationGUI {
         lblTransitionNotice = new JLabel("Transição: Estável");
         lblTransitionNotice.setFont(new Font("Segoe UI", Font.ITALIC, 9));
         lblTransitionNotice.setForeground(new Color(170, 190, 215));
+        lblTransitionNotice.setBorder(new EmptyBorder(0, 0, 0, 6));
         lblTransitionNotice.setAlignmentX(Component.LEFT_ALIGNMENT);
         cardWeather.add(lblTransitionNotice);
         cardWeather.add(Box.createVerticalStrut(4));
@@ -834,9 +813,17 @@ public class CitySimulationGUI {
             });
         });
 
-        weatherCtrlRow1.add(new JLabel("Céu:"));
+        JLabel lblWeatherSkyTag = new JLabel("Céu:");
+        lblWeatherSkyTag.setFont(new Font("Segoe UI", Font.BOLD, 10));
+        lblWeatherSkyTag.setForeground(new Color(200, 215, 235));
+
+        JLabel lblWeatherRoadTag = new JLabel("Piso:");
+        lblWeatherRoadTag.setFont(new Font("Segoe UI", Font.BOLD, 10));
+        lblWeatherRoadTag.setForeground(new Color(200, 215, 235));
+
+        weatherCtrlRow1.add(lblWeatherSkyTag);
         weatherCtrlRow1.add(cmbWeatherSelect);
-        weatherCtrlRow1.add(new JLabel("Piso:"));
+        weatherCtrlRow1.add(lblWeatherRoadTag);
         weatherCtrlRow1.add(cmbRoadConditionSelect);
 
         JPanel weatherCtrlRow2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
@@ -2230,32 +2217,33 @@ public class CitySimulationGUI {
 
     public void refreshEmergencyControlState() {
         if (lblEmergencyStatus == null) return;
-        StringBuilder sb = new StringBuilder("<html>");
+        StringBuilder sb = new StringBuilder("<html><div style='width:280px;'>");
         VisualVehicle amb = getVisualVehicle("Ambulancia_INEM_01");
         VisualVehicle bomb = getVisualVehicle("Bombeiros_Sapadores_01");
         VisualVehicle pol = getVisualVehicle("Viatura_Policia_01");
 
-        appendEmergencyLine(sb, "🚑 Ambulância INEM", amb, 3);
-        appendEmergencyLine(sb, "🚒 Bombeiros Sapadores", bomb, 4);
-        appendEmergencyLine(sb, "🚓 Polícia Segurança", pol, 2);
+        appendEmergencyLine(sb, "🚑 Ambulância INEM", amb, 3, true);
+        appendEmergencyLine(sb, "🚒 Bombeiros Sapadores", bomb, 4, true);
+        appendEmergencyLine(sb, "🚓 Polícia Segurança", pol, 2, false);
+        sb.append("</div></html>");
 
-        sb.append(String.format(Locale.ROOT,
-                "<font color='#5fc3ff'>Cedências Físicas: <b>%d</b> concluídas | <b>%d</b> iniciadas | <b>%d</b> inseguras</font></html>",
-                totalYieldsCompleted.get(), totalYieldsInitiated.get(), totalYieldsUnsafe.get()));
-
-        Runnable r = () -> lblEmergencyStatus.setText(sb.toString());
-        if (windowFrame != null && !SwingUtilities.isEventDispatchThread()) {
+        final String statusHtml = sb.toString();
+        Runnable r = () -> lblEmergencyStatus.setText(statusHtml);
+        if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(r);
         } else {
             r.run();
         }
     }
 
-    private void appendEmergencyLine(StringBuilder sb, String label, VisualVehicle v, int defaultUrg) {
+    private void appendEmergencyLine(StringBuilder sb, String label, VisualVehicle v, int defaultUrg, boolean appendLineBreak) {
         int urg = (v != null) ? v.urgencyLevel : defaultUrg;
         boolean active = (v == null || v.activeMission);
         String state = active ? "<font color='#50e380'>ATIVA</font>" : "<font color='#e35050'>INATIVA</font>";
-        sb.append(label).append(" (Urg: <b>").append(urg).append("</b>) — ").append(state).append("<br>");
+        sb.append(label).append(" (Urg: <b>").append(urg).append("</b>) — ").append(state);
+        if (appendLineBreak) {
+            sb.append("<br>");
+        }
     }
 
     public void refreshWeatherControlState() {
@@ -2265,14 +2253,11 @@ public class CitySimulationGUI {
         sb.append("<b>Meteorologia:</b> ").append(snap.getWeatherType().getDisplayName());
         sb.append(" | <b>Piso:</b> ").append(snap.getRoadCondition().getDisplayName());
         sb.append(snap.isManualRoadOverride() ? " [Manual]" : " [Auto]");
-        sb.append("<br><font color='#72d572'>Atrito: ").append(String.format(Locale.ROOT, "%.2f", snap.getFriction()))
-          .append(" | Vel. Segura: ").append((int)(snap.getSafeSpeedFactor() * 100)).append("%")
-          .append(" | Dist. Segura: +").append((int)((snap.getSafeDistanceFactor() - 1.0) * 100)).append("%</font>");
         sb.append("</html>");
 
-        String statusStr = sb.toString();
-        String transStr;
-        Color transColor;
+        final String statusStr = sb.toString();
+        final String transStr;
+        final Color transColor;
         boolean inTrans = WeatherEnvironmentManager.getInstance().isTransitionInProgress();
         if (inTrans) {
             double rem = WeatherEnvironmentManager.getInstance().getRemainingTransitionSec();
@@ -2293,7 +2278,7 @@ public class CitySimulationGUI {
             }
         };
 
-        if (windowFrame != null && !SwingUtilities.isEventDispatchThread()) {
+        if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(r);
         } else {
             r.run();
