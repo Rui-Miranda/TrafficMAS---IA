@@ -6,7 +6,9 @@
             "name": "Main",
             "request": "launch",
             "mainClass": "Main",
-            "projectName": "TrafficMAS---IA_e6220601"
+            "projectName": "TrafficMAS---IA_996837d2",
+            "cwd": "${workspaceFolder}",
+            "vmArgs": "-Dfile.encoding=UTF-8"
         },
         {
             "type": "java",
