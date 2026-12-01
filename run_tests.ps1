@@ -7,8 +7,8 @@ if (-not (Test-Path "bin")) {
     New-Item -ItemType Directory -Path "bin" | Out-Null
 }
 
-Write-Host "[1/21] A compilar fontes e testes..." -ForegroundColor Yellow
-javac -encoding UTF-8 -cp ".;lib/jade.jar;lib/commons-codec-1.3.jar" -d bin src/Main.java src/agents/*.java src/environment/*.java src/ml/*.java src/metrics/*.java src/experiments/*.java src/test/*.java
+Write-Host "[1/23] A compilar fontes e testes (--release 21)..." -ForegroundColor Yellow
+javac --release 21 -encoding UTF-8 -cp ".;lib/jade.jar;lib/commons-codec-1.3.jar" -d bin src/Main.java src/agents/*.java src/environment/*.java src/ml/*.java src/metrics/*.java src/experiments/*.java src/test/*.java
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERRO] Falha durante a compilacao dos testes!" -ForegroundColor Red
@@ -87,6 +87,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
+# Faz backup local (sem Git) caso o ControlledSimulationIntegrationTest atualize os CSVs
+$csvBackupDir = Join-Path $env:TEMP "trafficmas_csv_backup"
+New-Item -ItemType Directory -Path $csvBackupDir -Force | Out-Null
+if (Test-Path "results/run_summary.csv") { Copy-Item "results/run_summary.csv" (Join-Path $csvBackupDir "run_summary.csv") -Force }
+if (Test-Path "results/intersection_metrics.csv") { Copy-Item "results/intersection_metrics.csv" (Join-Path $csvBackupDir "intersection_metrics.csv") -Force }
+
+Write-Host ""
 Write-Host "[10/15] A executar teste de integracao controlada de metricas (Fase 5 - Etapa 1)..." -ForegroundColor Green
 java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.ControlledSimulationIntegrationTest
 
@@ -95,8 +102,8 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# Restaura run_summary.csv caso o ControlledSimulationIntegrationTest tenha atualizado o timestamp realDurationSeconds
-git checkout -- results/run_summary.csv results/intersection_metrics.csv 2>$null
+if (Test-Path (Join-Path $csvBackupDir "run_summary.csv")) { Copy-Item (Join-Path $csvBackupDir "run_summary.csv") "results/run_summary.csv" -Force }
+if (Test-Path (Join-Path $csvBackupDir "intersection_metrics.csv")) { Copy-Item (Join-Path $csvBackupDir "intersection_metrics.csv") "results/intersection_metrics.csv" -Force }
 
 Write-Host ""
 Write-Host "[11/15] A executar suite de validacao do SimulationClock (Fase 5 - Checkpoint B)..." -ForegroundColor Green
@@ -189,7 +196,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
-Write-Host "[21/21] A executar suite de validacao da Fase 7 (Ablacao Corrigida, Integracao 3x3, 73 Agentes e Robustez)..." -ForegroundColor Green
+Write-Host "[21/23] A executar suite de validacao da Fase 7 (Ablacao Corrigida, Integracao 3x3, Agentes JADE e Robustez)..." -ForegroundColor Green
 java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Phase7AblationAndIntegrationTestSuite
 
 if ($LASTEXITCODE -ne 0) {
@@ -198,6 +205,24 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
+Write-Host "[22/23] A executar suite do Passo 2/3 (Meteorologia, Emergencia e Inspeção)..." -ForegroundColor Green
+java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Passo2FunctionalToolsTestSuite
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERRO] Testes do Passo 2 falharam!" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+
+Write-Host ""
+Write-Host "[23/23] A executar suite do Passo 3/3 (Prioridades, Limite Global 50, Velocidades e Fluidez)..." -ForegroundColor Green
+java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Passo3PriorityAndCirculationTestSuite
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERRO] Testes do Passo 3 falharam!" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+
+Write-Host ""
 Write-Host "================================================================================" -ForegroundColor Cyan
-Write-Host "   TODAS AS 20 SUITES DE TESTES (313 TESTES - FASES 1 A 7) FORAM CONCLUIDAS!" -ForegroundColor Green
+Write-Host "   TODAS AS 22 SUITES DE TESTES (FASES 1 A 7 + PASSOS 2 E 3) CONCLUIDAS!" -ForegroundColor Green
 Write-Host "================================================================================" -ForegroundColor Cyan

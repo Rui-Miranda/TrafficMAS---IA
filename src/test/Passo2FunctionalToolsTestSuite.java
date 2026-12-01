@@ -132,7 +132,7 @@ public class Passo2FunctionalToolsTestSuite {
         }
 
         fleet.initializeDefault3x3Fleet(container);
-        awaitAgentCount(73, 6000);
+        awaitAgentCount(70, 6000);
         gui.refreshControlPanels();
         flushEdt();
         return container;
@@ -516,7 +516,7 @@ public class Passo2FunctionalToolsTestSuite {
         gui.selectVehicle("Veiculo_Inexistente_999");
         boolean rejectedGhost = (gui.getSelectedVehicleId() == null);
 
-        VisualVehicle car = gui.getVisualVehicle("Carro_50");
+        VisualVehicle car = gui.getVisualVehicle("Carro_47");
         gui.selectVehicle(car.id);
         boolean selectedBefore = car.id.equals(gui.getSelectedVehicleId());
 
@@ -526,9 +526,9 @@ public class Passo2FunctionalToolsTestSuite {
         gui.selectVehicle(car.id);
         boolean cannotReselectRemoved = (gui.getSelectedVehicleId() == null);
 
-        // Repõe o carro para manter 50 antes de T10
+        // Repõe o carro para manter 50 totais (47 normais + 3 prioritários) antes de T10
         FleetLifecycleManager.getInstance().addNormalVehicle();
-        awaitAgentCount(73, 3000);
+        awaitAgentCount(70, 3000);
 
         check("T09: Impossibilidade de seleção associada a veículo inexistente ou já removido",
                 rejectedGhost && selectedBefore && clearedOnRemove && cannotReselectRemoved,
@@ -554,7 +554,7 @@ public class Passo2FunctionalToolsTestSuite {
 
         boolean removedSelected = !fleet.isNormalVehicle(targetId)
                 && (gui.getVisualVehicle(targetId) == null)
-                && (fleet.getActiveNormalVehicleCount() == 49)
+                && (fleet.getActiveNormalVehicleCount() == 46)
                 && (gui.getSelectedVehicleId() == null)
                 && !fleet.isJadeAgentAliveInContainer(targetId);
 
@@ -691,8 +691,8 @@ public class Passo2FunctionalToolsTestSuite {
 
     private static void test14_ZeroOrphanJadeAgentsAndOneToOneCorrespondence() {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
-        // Esperados: 49 normais + 0 prioritários + 18 semáforos + 2 centrais = 69 agentes JADE
-        awaitAgentCount(69, 3000);
+        // Esperados: 46 normais + 0 prioritários + 18 semáforos + 2 centrais = 66 agentes JADE
+        awaitAgentCount(66, 3000);
         int liveTotal = fleet.getLiveJadeAgentsCount();
         int liveEmerg = fleet.getLiveJadeAgentsCountByType("EmergencyVehicleAgent");
         int liveNorm = fleet.getLiveJadeAgentsCountByType("VehicleAgent");
@@ -703,7 +703,7 @@ public class Passo2FunctionalToolsTestSuite {
                 && !fleet.isJadeAgentAliveInContainer("Viatura_Policia_01")
                 && !fleet.isJadeAgentAliveInContainer("Carro_03");
 
-        boolean ok = (liveTotal == 69) && (liveEmerg == 0) && (liveNorm == 49) && oneToOne && noOrphans;
+        boolean ok = (liveTotal == 66) && (liveEmerg == 0) && (liveNorm == 46) && oneToOne && noOrphans;
 
         check("T14: Ausência total de agentes JADE órfãos e correspondência estrita 1:1 mantida",
                 ok,
@@ -733,7 +733,7 @@ public class Passo2FunctionalToolsTestSuite {
                 && (gui.getVisualVehicle("Viatura_Policia_01") == null)
                 && (gui.getVisualVehicle("Carro_03") == null)
                 && (fleet.getActivePriorityVehicleCount() == 0)
-                && (fleet.getActiveNormalVehicleCount() == 49);
+                && (fleet.getActiveNormalVehicleCount() == 46);
 
         check("T15: Sem reentrada automática das viaturas removidas e simulação continua estável e segura",
                 safetyOk && noReentry,
@@ -754,11 +754,11 @@ public class Passo2FunctionalToolsTestSuite {
                     && !e.contains("Cedências Físicas");
         });
 
-        boolean limitIntact = (fleet.getMaxNormalVehicles() == 50);
+        boolean limitIntact = (fleet.getMaxTotalVehicles() == 50);
 
-        check("T16: Preservação integral da limpeza visual do Passo 1 e do limite atual de 50 veículos normais",
+        check("T16: Preservação integral da limpeza visual do Passo 1 e do limite global de 50 veículos",
                 passo1Intact[0] && limitIntact,
-                "passo1Intact=" + passo1Intact[0] + ", maxNormal=" + fleet.getMaxNormalVehicles());
+                "passo1Intact=" + passo1Intact[0] + ", maxTotal=" + fleet.getMaxTotalVehicles());
     }
 
     private static void awaitAgentCount(int expected, long timeoutMs) {

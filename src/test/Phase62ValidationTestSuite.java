@@ -172,7 +172,7 @@ public class Phase62ValidationTestSuite {
             }
 
             fleet.initializeDefault3x3Fleet(sharedContainer);
-            awaitAgentCount(73, 6000);
+            awaitAgentCount(70, 6000);
             CitySimulationGUI.getInstance().refreshControlPanels();
         } catch (Exception e) {
             throw new RuntimeException("Falha ao inicializar agentes JADE na Fase 6.2: " + e.getMessage(), e);
@@ -221,16 +221,18 @@ public class Phase62ValidationTestSuite {
     private static void test01_InitialFleet50NormalVehicles() {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
         int activeNormals = fleet.getActiveNormalVehicleCount();
-        int maxNormals = fleet.getMaxNormalVehicles();
+        int maxTotal = fleet.getMaxTotalVehicles();
         int jadeNormals = fleet.getLiveJadeAgentsCountByType("VehicleAgent");
+        int totalVehicles = fleet.getTotalActiveVehicleCount();
 
-        boolean ok = (activeNormals == 50)
-                && (maxNormals == 50)
-                && (jadeNormals == 50);
+        boolean ok = (activeNormals == 47)
+                && (totalVehicles == 50)
+                && (maxTotal == 50)
+                && (jadeNormals == 47);
 
-        check("T01: Frota inicial com exatamente 50 veículos normais",
+        check("T01: Frota inicial com 47 normais + 3 prioritários = 50 veículos totais",
                 ok,
-                "ativos=" + activeNormals + "/" + maxNormals + ", VehicleAgent JADE=" + jadeNormals);
+                "normais=" + activeNormals + ", total=" + totalVehicles + "/" + maxTotal + ", VehicleAgent JADE=" + jadeNormals);
     }
 
     private static void test02_ThreePriorityVehiclesExcludedFromLimit() {
@@ -241,10 +243,11 @@ public class Phase62ValidationTestSuite {
 
         boolean ok = (priorityCount == 3)
                 && (jadeEmergency == 3)
-                && (fleet.getActiveNormalVehicleCount() == 50)
-                && (totalJade == 73);
+                && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
+                && (totalJade == 70);
 
-        check("T02: 3 veículos prioritários excluídos do limite de 50 (total=73 agentes JADE)",
+        check("T02: 3 veículos prioritários incluídos no limite global de 50 (total=70 agentes JADE)",
                 ok,
                 "prioritários=" + priorityCount + ", EmergencyVehicleAgent=" + jadeEmergency + ", totalJADE=" + totalJade);
     }
@@ -255,9 +258,9 @@ public class Phase62ValidationTestSuite {
         boolean addEnabled = gui.isAddVehicleButtonEnabled();
         boolean removeEnabled = gui.isRemoveVehicleButtonEnabled();
 
-        boolean ok = (!addEnabled) && removeEnabled && (FleetLifecycleManager.getInstance().getActiveNormalVehicleCount() == 50);
+        boolean ok = (!addEnabled) && removeEnabled && (FleetLifecycleManager.getInstance().getTotalActiveVehicleCount() == 50);
 
-        check("T03: Botão ADICIONAR desativado quando existem 50 veículos normais",
+        check("T03: Botão ADICIONAR desativado quando capacidade global 50/50 é atingida",
                 ok,
                 "btnAdd.enabled=" + addEnabled + ", btnRemove.enabled=" + removeEnabled);
     }
@@ -267,12 +270,13 @@ public class Phase62ValidationTestSuite {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
 
         LifecycleOperationResult res = gui.performInteractiveRemoveNormalVehicle(null);
-        awaitAgentCount(72, 3000);
+        awaitAgentCount(69, 3000);
         gui.refreshFleetControlState();
 
         boolean ok = res.success
-                && (fleet.getActiveNormalVehicleCount() == 49)
+                && (fleet.getActiveNormalVehicleCount() == 46)
                 && (fleet.getActivePriorityVehicleCount() == 3)
+                && (fleet.getTotalActiveVehicleCount() == 49)
                 && gui.isAddVehicleButtonEnabled()
                 && gui.isRemoveVehicleButtonEnabled()
                 && fleet.verifyOneToOneCorrespondence();
@@ -280,6 +284,7 @@ public class Phase62ValidationTestSuite {
         check("T04: Remoção 50 -> 49 e reativação imediata do botão ADICIONAR",
                 ok,
                 "removido=" + res.vehicleId + ", normais=" + fleet.getActiveNormalVehicleCount()
+                        + ", total=" + fleet.getTotalActiveVehicleCount()
                         + ", btnAdd.enabled=" + gui.isAddVehicleButtonEnabled());
     }
 
@@ -288,11 +293,12 @@ public class Phase62ValidationTestSuite {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
 
         LifecycleOperationResult res = gui.performInteractiveAddNormalVehicle();
-        awaitAgentCount(73, 3000);
+        awaitAgentCount(70, 3000);
         gui.refreshFleetControlState();
 
         boolean ok = res.success
-                && (fleet.getActiveNormalVehicleCount() == 50)
+                && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
                 && (!gui.isAddVehicleButtonEnabled())
                 && gui.isRemoveVehicleButtonEnabled()
                 && fleet.verifyOneToOneCorrespondence();
@@ -300,6 +306,7 @@ public class Phase62ValidationTestSuite {
         check("T05: Adição 49 -> 50 e desativação imediata do botão ADICIONAR",
                 ok,
                 "adicionado=" + res.vehicleId + ", normais=" + fleet.getActiveNormalVehicleCount()
+                        + ", total=" + fleet.getTotalActiveVehicleCount()
                         + ", btnAdd.enabled=" + gui.isAddVehicleButtonEnabled());
     }
 
@@ -312,14 +319,15 @@ public class Phase62ValidationTestSuite {
 
         boolean ok = (!rejected.success)
                 && (directSpawn == null)
-                && (fleet.getActiveNormalVehicleCount() == 50)
-                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 50)
+                && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
+                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 47)
                 && (!gui.isAddVehicleButtonEnabled());
 
-        check("T06: Bloqueio estrito de adição acima de 50 veículos normais",
+        check("T06: Bloqueio estrito de adição acima do limite global de 50 veículos",
                 ok,
                 "rejected.success=" + rejected.success + ", directSpawn=" + directSpawn
-                        + ", normais=" + fleet.getActiveNormalVehicleCount());
+                        + ", total=" + fleet.getTotalActiveVehicleCount());
     }
 
     private static void test07_RemovalDownToZero() {
@@ -335,7 +343,7 @@ public class Phase62ValidationTestSuite {
         awaitAgentCount(23, 5000); // 0 normais + 3 prioritários + 18 semáforos + 2 centrais = 23 agentes
         gui.refreshFleetControlState();
 
-        boolean ok = (removedCount == 50)
+        boolean ok = (removedCount == 47)
                 && (fleet.getActiveNormalVehicleCount() == 0)
                 && (fleet.getActivePriorityVehicleCount() == 3) // Prioritários intocados!
                 && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 0)
@@ -360,18 +368,21 @@ public class Phase62ValidationTestSuite {
                 && (!gui.isRemoveVehicleButtonEnabled())
                 && gui.isAddVehicleButtonEnabled();
 
-        // Restaura os 50 veículos normais para os testes seguintes
-        for (int i = 0; i < 50; i++) {
+        // Restaura os 47 veículos normais (total=50 com os 3 prioritários) para os testes seguintes
+        for (int i = 0; i < 47; i++) {
             gui.performInteractiveAddNormalVehicle();
         }
-        awaitAgentCount(73, 6000);
+        awaitAgentCount(70, 6000);
         gui.refreshFleetControlState();
 
-        ok = ok && (fleet.getActiveNormalVehicleCount() == 50) && (!gui.isAddVehicleButtonEnabled());
+        ok = ok && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
+                && (!gui.isAddVehicleButtonEnabled());
 
-        check("T08: Bloqueio de remoção abaixo de 0 e restauro integral 0 -> 50",
+        check("T08: Bloqueio de remoção abaixo de 0 e restauro integral até capacidade global 50",
                 ok,
-                "belowZero.success=" + belowZero.success + ", normaisRestaurados=" + fleet.getActiveNormalVehicleCount());
+                "belowZero.success=" + belowZero.success + ", normaisRestaurados=" + fleet.getActiveNormalVehicleCount()
+                        + ", total=" + fleet.getTotalActiveVehicleCount());
     }
 
     private static void test09_StrictOneToOneCorrespondenceVisualAndJade() {
@@ -387,11 +398,11 @@ public class Phase62ValidationTestSuite {
         boolean oneToOne = fleet.verifyOneToOneCorrespondence();
 
         boolean ok = oneToOne
-                && (managerNormalIds.size() == 50)
-                && (uniqueNormalIds.size() == 50)
-                && (visualNormals == 50)
+                && (managerNormalIds.size() == 47)
+                && (uniqueNormalIds.size() == 47)
+                && (visualNormals == 47)
                 && (visualPriorities == 3)
-                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 50);
+                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 47);
 
         check("T09: Identidade estrita 1:1 entre veículo visual e agente JADE (sem duplicados)",
                 ok,
@@ -415,9 +426,9 @@ public class Phase62ValidationTestSuite {
                 return;
             }
         }
-        awaitAgentCount(73, 4000);
+        awaitAgentCount(70, 4000);
 
-        // Verifica também que não há sobreposição física entre os 53 veículos ativos
+        // Verifica também que não há sobreposição física entre os 50 veículos ativos
         List<VisualVehicle> snapshot = gui.getVisualVehiclesSnapshot();
         boolean anyOverlap = false;
         for (int i = 0; i < snapshot.size(); i++) {
@@ -430,9 +441,10 @@ public class Phase62ValidationTestSuite {
             }
         }
 
-        boolean ok = (fleet.getActiveNormalVehicleCount() == 50)
-                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 50)
-                && (fleet.getLiveJadeAgentsCount() == 73)
+        boolean ok = (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
+                && (fleet.getLiveJadeAgentsCountByType("VehicleAgent") == 47)
+                && (fleet.getLiveJadeAgentsCount() == 70)
                 && fleet.verifyOneToOneCorrespondence()
                 && !anyOverlap;
 
@@ -909,11 +921,11 @@ public class Phase62ValidationTestSuite {
             }
         }
 
-        boolean ok = (validRoutesBefore == 53) && (validRoutesAfter == 53) && (gui.getRedLightViolationsCount() == 0);
-        check("T22: Preservação integral das rotas A* dos 53 veículos durante alterações manuais",
+        boolean ok = (validRoutesBefore == 50) && (validRoutesAfter == 50) && (gui.getRedLightViolationsCount() == 0);
+        check("T22: Preservação integral das rotas A* dos 50 veículos (teto global) durante alterações manuais",
                 ok,
-                "rotasAntes=" + validRoutesBefore + "/53, rotasDepois=" + validRoutesAfter
-                        + "/53, redViolations=" + gui.getRedLightViolationsCount());
+                "rotasAntes=" + validRoutesBefore + "/50, rotasDepois=" + validRoutesAfter
+                        + "/50, redViolations=" + gui.getRedLightViolationsCount());
     }
 
     private static void test23_CompatibilityWith2x2Topology() {
@@ -969,7 +981,7 @@ public class Phase62ValidationTestSuite {
                 && (hit == 8)
                 && (req.getState() == ManualRequestState.APPLIED)
                 && (auth8.getCurrentPhase() == Phase.EW_GREEN)
-                && (FleetLifecycleManager.getInstance().getActiveNormalVehicleCount() == 50);
+                && (FleetLifecycleManager.getInstance().getTotalActiveVehicleCount() == 50);
 
         check("T24: Compatibilidade integral do controlo manual e gestão de frota no modo 3×3 (9 cruzamentos)",
                 ok,
@@ -1009,7 +1021,7 @@ public class Phase62ValidationTestSuite {
             Thread.currentThread().interrupt();
         }
         gui.awaitPendingGuiActions(3000);
-        awaitAgentCount(72, 3000);
+        awaitAgentCount(69, 3000);
 
         CountDownLatch latchAdd = new CountDownLatch(1);
         SwingUtilities.invokeLater(() -> {
@@ -1026,14 +1038,14 @@ public class Phase62ValidationTestSuite {
             Thread.currentThread().interrupt();
         }
         gui.awaitPendingGuiActions(3000);
-        awaitAgentCount(73, 3000);
+        awaitAgentCount(70, 3000);
 
         // Permite margem razoável em CPU sob carga pesada na suite completa (< 150ms)
         boolean ok = allDispatchedOnEdt.get()
                 && (edtRemoveDispatchMs.get() < 150L)
                 && (edtAddDispatchMs.get() < 150L)
                 && (edtManualDispatchMs.get() < 150L)
-                && (fleet.getActiveNormalVehicleCount() == 50)
+                && (fleet.getTotalActiveVehicleCount() == 50)
                 && (!gui.isAddVehicleButtonEnabled());
 
         check("T25: Não bloqueio da GUI (Event Dispatch Thread responde em < 150ms sob carga em todas as ações)",

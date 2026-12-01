@@ -135,18 +135,22 @@ public class EmergencyVehicleAgent extends Agent {
         // 2. Registo no Directory Facilitator
         registarNoDF();
 
-        // 3. Registo visual no simulador
-        if (!java.awt.GraphicsEnvironment.isHeadless()) {
-            CitySimulationGUI gui = CitySimulationGUI.getInstance();
-            if (gui.getVisualVehicle(getLocalName()) == null) {
+        // 3. Registo visual no simulador e sincronização inicial do estado de missão
+        CitySimulationGUI guiInit = CitySimulationGUI.peekInstance();
+        if (!java.awt.GraphicsEnvironment.isHeadless() && guiInit == null) {
+            guiInit = CitySimulationGUI.getInstance();
+        }
+        if (guiInit != null) {
+            if (guiInit.getVisualVehicle(getLocalName()) == null && !java.awt.GraphicsEnvironment.isHeadless()) {
                 Color bodyColor = Color.WHITE;
                 if ("FIRE_TRUCK".equalsIgnoreCase(category) || "BOMBEIROS".equalsIgnoreCase(category)) {
                     bodyColor = new Color(220, 45, 45);
                 } else if ("POLICE".equalsIgnoreCase(category) || "POLICIA".equalsIgnoreCase(category)) {
                     bodyColor = new Color(40, 75, 175);
                 }
-                gui.addVehicle(getLocalName(), visualDirection, bodyColor);
+                guiInit.addVehicle(getLocalName(), visualDirection, bodyColor);
             }
+            guiInit.setVehicleActiveMission(getLocalName(), this.activeMission);
         }
 
         System.out.println("[EmergencyVehicleAgent] Viatura prioritária " + getLocalName() 
@@ -202,6 +206,30 @@ public class EmergencyVehicleAgent extends Agent {
         if (this.mission != null) {
             this.mission.setState(active ? EmergencyMission.MissionState.EN_ROUTE : EmergencyMission.MissionState.IDLE);
         }
+        if (!active) {
+            this.exitingMap = false;
+            this.exitDirection = -1;
+            this.crossingState = VehicleCrossingState.APROXIMACAO;
+            CitySimulationGUI gui = CitySimulationGUI.peekInstance();
+            CitySimulationGUI.VisualVehicle vv = (gui != null) ? gui.getVisualVehicle(getLocalName()) : null;
+            if (vv == null || (!vv.inIntersection && vv.crossingIntersection < 0)) {
+                releaseActivePreemptionsSilently();
+            }
+        }
+    }
+
+    private void releaseActivePreemptionsSilently() {
+        try {
+            int interCount = NetworkTopologyConfig.getActive().getIntersectionCount();
+            for (int i = 0; i < interCount; i++) {
+                environment.IntersectionSafetyAuthority.getAuthority(i)
+                        .cancelEmergencyRequestForRemovedVehicle(getLocalName());
+            }
+        } catch (Throwable ignored) {}
+        this.currentTargetIntersection = -1;
+        this.currentTargetAxis = -1;
+        this.lookaheadTargetIntersection = -1;
+        this.lookaheadTargetAxis = -1;
     }
 
     public EmergencyMission getMission() {
@@ -321,7 +349,29 @@ public class EmergencyVehicleAgent extends Agent {
         this.visualDirection = p.getDirection();
         this.axis = (this.visualDirection == 0 || this.visualDirection == 1) ? 0 : 1;
 
-        // 0. Atualização autónoma da rota A* (permite viragens à esquerda, direita e em frente na malha urbana)
+        // Se a missão não está ativa, circula exatamente como veículo normal:
+        // - Sem pedidos FIPA de cedência (emergency-yield) nem preempção semafórica
+        // - Sem saída de mapa para standby e sem corredor central
+        // - Respeita semáforos vermelhos, distâncias de segurança, meteorologia e limite normal
+        boolean missionActiveNow = activeMission && (mission == null || mission.isActive());
+        if (!missionActiveNow) {
+            if (this.exitingMap) {
+                this.exitingMap = false;
+                this.exitDirection = -1;
+                if (gui != null) gui.setEmergencyExitingMap(getLocalName(), false);
+            }
+            if (!p.isInIntersection() && (currentTargetIntersection >= 0 || lookaheadTargetIntersection >= 0)) {
+                releaseActivePreemptionsSilently();
+                this.crossingState = VehicleCrossingState.APROXIMACAO;
+            }
+            if (!p.isInIntersection()) {
+                atualizarRotaNormalSemMissao(p, topo, gui);
+            }
+            executarConducaoNormalSemMissao(p, topo);
+            return;
+        }
+
+        // 0. Atualização autónoma da rota A* de emergência (com saída em periferia quando em missão ativa)
         if (!p.isInIntersection()) {
             atualizarRotaAStarEmergencia(p, topo, gui);
         }
@@ -329,12 +379,6 @@ public class EmergencyVehicleAgent extends Agent {
         int interIdx = p.getApproachingIntersection();
         double distToStop = p.getDistanceToStopLine();
         long now = System.currentTimeMillis();
-
-        // Se a missão não está ativa, não solicita prioridades
-        if (!activeMission || (mission != null && !mission.isActive())) {
-            publicarDecisaoEmergencia(p, VehicleAction.CRUISE, p.getMaxSpeed() * 0.75, 1, "CONDUCAO_NORMAL_SEM_MISSAO", false);
-            return;
-        }
 
         // 1. Deteção e Comunicação FIPA de Cedência com Veículos à Frente (Ontologia emergency-yield)
         if (p.hasLeadingObstacle(200.0) && (now - lastYieldRequestSentMillis > 900L)) {
@@ -779,6 +823,166 @@ public class EmergencyVehicleAgent extends Agent {
                 TrafficMetricsCollector.getInstance().recordFipaMessage();
             }
         }
+    }
+
+    /**
+     * Ciclo síncrono auxiliar para testes e auditoria (equivale ao tick deliberativo do agente).
+     */
+    public void triggerDeliberationCycle() {
+        gerirNavegacaoECruzamento();
+    }
+
+    private void atualizarRotaNormalSemMissao(VehiclePerception p, NetworkTopologyConfig topo, CitySimulationGUI gui) {
+        int approachingIdx = p.getApproachingIntersection();
+        if (approachingIdx < 0 || approachingIdx >= topo.getIntersectionCount()) {
+            this.plannedIntent = CitySimulationGUI.ManeuverIntent.GO_STRAIGHT;
+            return;
+        }
+        RoadNetworkGraph graph = TrafficEnvironment.getInstance().getRoadGraph();
+        if (graph == null) return;
+
+        boolean routeInvalid = (this.activeRoute == null)
+                || !this.activeRoute.reachable
+                || (this.routeGraphVersion != graph.getGraphVersion())
+                || !this.activeRoute.nodePath.contains(approachingIdx);
+
+        if (!routeInvalid && approachingIdx == this.destinationNode) {
+            this.completedRoutesCount++;
+            this.originNode = approachingIdx;
+            this.destinationNode = selectNextNormalDestination(graph, topo, approachingIdx, p.getDirection());
+            this.activeRoute = AStarPathfinder.findPathAStar(graph, this.originNode, this.destinationNode, p.getDirection(), heuristic);
+            this.routeGraphVersion = graph.getGraphVersion();
+            if (gui != null) {
+                gui.syncEmergencyVisualRoute(getLocalName(), this.originNode, this.destinationNode, this.activeRoute);
+            }
+        } else if (routeInvalid) {
+            this.originNode = approachingIdx;
+            int targetDest = this.destinationNode;
+            if (targetDest < 0 || targetDest >= topo.getIntersectionCount() || targetDest == approachingIdx) {
+                targetDest = selectNextNormalDestination(graph, topo, approachingIdx, p.getDirection());
+            }
+            AStarPathfinder.RouteResult candidate = AStarPathfinder.findPathAStar(graph, approachingIdx, targetDest, p.getDirection(), heuristic);
+            if (!candidate.reachable) {
+                targetDest = selectNextNormalDestination(graph, topo, approachingIdx, p.getDirection());
+                candidate = AStarPathfinder.findPathAStar(graph, approachingIdx, targetDest, p.getDirection(), heuristic);
+            }
+            this.destinationNode = targetDest;
+            this.activeRoute = candidate;
+            this.routeGraphVersion = graph.getGraphVersion();
+            if (gui != null) {
+                gui.syncEmergencyVisualRoute(getLocalName(), this.originNode, this.destinationNode, this.activeRoute);
+            }
+        }
+
+        if (this.activeRoute != null && this.activeRoute.reachable) {
+            this.plannedIntent = this.activeRoute.getManeuverForIntersection(approachingIdx);
+        } else {
+            this.plannedIntent = CitySimulationGUI.ManeuverIntent.GO_STRAIGHT;
+        }
+    }
+
+    private int selectNextNormalDestination(RoadNetworkGraph graph, NetworkTopologyConfig topo, int fromNode, int currentDir) {
+        int count = topo.getIntersectionCount();
+        int seed = Math.abs(getLocalName().hashCode() + completedRoutesCount * 7 + currentDir * 3);
+        for (int attempt = 0; attempt < count; attempt++) {
+            int cand = (fromNode + 1 + ((seed + attempt * 5) % Math.max(1, count - 1))) % count;
+            if (cand == fromNode) continue;
+            AStarPathfinder.RouteResult res = AStarPathfinder.findPathAStar(graph, fromNode, cand, currentDir, heuristic);
+            if (res != null && res.reachable && res.nodePath.size() >= 2) {
+                return cand;
+            }
+        }
+        return (fromNode + 1) % count;
+    }
+
+    private void executarConducaoNormalSemMissao(VehiclePerception p, NetworkTopologyConfig topo) {
+        double safeSpeedFactor = (p.getRoadCondition() != null) ? p.getRoadCondition().getSafeSpeedFactor() : 1.0;
+        double safeDistanceFactor = (p.getRoadCondition() != null) ? p.getRoadCondition().getSafeDistanceFactor() : 1.0;
+        double baseFollowThreshold = (p.getSafeFollowingDistance() > 0.0)
+                ? p.getSafeFollowingDistance()
+                : (38.0 * safeDistanceFactor);
+        double stopLineThreshold = Math.max(65.0, 65.0 * safeDistanceFactor);
+
+        boolean leaderObstacle = p.hasLeadingObstacle(baseFollowThreshold);
+        boolean approachingStopLine = p.isApproachingStopLine(stopLineThreshold);
+        boolean brakeForSignal = approachingStopLine && !p.isLightGreen();
+        boolean shouldBrake = leaderObstacle || brakeForSignal;
+
+        double normalMaxSpeed = Math.min(p.getMaxSpeed(), CitySimulationGUI.NORMAL_MAX_SPEED_PX_TICK)
+                * p.getSpeedMultiplier() * safeSpeedFactor;
+
+        int normalDesiredLane;
+        if (this.plannedIntent == CitySimulationGUI.ManeuverIntent.TURN_RIGHT) {
+            normalDesiredLane = 0;
+        } else if (this.plannedIntent == CitySimulationGUI.ManeuverIntent.TURN_LEFT) {
+            normalDesiredLane = 1;
+        } else {
+            normalDesiredLane = p.getLaneIndex();
+        }
+
+        // Se outra viatura prioritária em missão ativa se aproxima por trás, cede passagem como veículo normal
+        environment.VehicleYieldState yieldState = environment.VehicleYieldState.NORMAL_DRIVING;
+        String yieldTarget = null;
+        double yieldOffset = 0.0;
+        if (p.hasApproachingEmergency() && p.isApproachingFromBehind() && p.getEmergencyDistanceBehind() <= 280.0) {
+            yieldState = environment.VehicleYieldState.YIELDING_EMERGENCY;
+            yieldTarget = p.getEmergencyVehicleId();
+            normalDesiredLane = p.getLaneIndex();
+            yieldOffset = topo.getYieldLateralOffsetPx(p.getDirection(), p.getLaneIndex());
+            if (!shouldBrake) {
+                normalMaxSpeed *= (p.getEmergencyDistanceBehind() <= 140.0) ? 0.50 : 0.72;
+            }
+        }
+
+        VehicleAction action;
+        double targetSpd;
+        String stateLabel;
+        if (shouldBrake) {
+            double safetyMarginPx = 32.0 * safeDistanceFactor;
+            double limitDist = leaderObstacle
+                    ? (brakeForSignal ? Math.min(p.getDistanceToLeadingVehicle() - safetyMarginPx, p.getDistanceToStopLine()) : (p.getDistanceToLeadingVehicle() - safetyMarginPx))
+                    : p.getDistanceToStopLine();
+            if (limitDist <= (3.0 * safeDistanceFactor)) {
+                action = VehicleAction.STOP;
+                targetSpd = 0.0;
+                stateLabel = brakeForSignal ? "PARADO_VERMELHO_SEM_MISSAO" : "PARADO_LIDER_SEM_MISSAO";
+            } else {
+                action = VehicleAction.BRAKE;
+                double decel = 0.09 / safeDistanceFactor;
+                targetSpd = Math.max(0.30, Math.min(normalMaxSpeed, Math.sqrt(2.0 * decel * limitDist)));
+                stateLabel = brakeForSignal ? "TRAVAR_SEMAFORO_SEM_MISSAO" : "TRAVAR_LIDER_SEM_MISSAO";
+            }
+        } else {
+            action = VehicleAction.ACCELERATE;
+            targetSpd = normalMaxSpeed;
+            stateLabel = "CONDUCAO_NORMAL_SEM_MISSAO";
+        }
+
+        this.decisionSequence++;
+        long now = System.currentTimeMillis();
+        List<Integer> routeNodes = (this.activeRoute != null && this.activeRoute.reachable)
+                ? this.activeRoute.nodePath : Collections.emptyList();
+        VehicleDecision dec = new VehicleDecision(
+                getLocalName(),
+                this.decisionSequence,
+                now,
+                now + VehicleControlGateway.DEFAULT_MAX_STALENESS_MS,
+                action,
+                targetSpd,
+                this.plannedIntent,
+                normalDesiredLane,
+                this.originNode,
+                this.destinationNode,
+                routeNodes,
+                stateLabel,
+                "Sem missao ativa: regras normais (" + this.plannedIntent + ")",
+                false,
+                yieldState,
+                yieldTarget,
+                yieldOffset,
+                false
+        );
+        VehicleControlGateway.getInstance().publishDecision(dec);
     }
 
     private void publicarDecisaoEmergencia(VehiclePerception p, VehicleAction action, double targetSpeed,

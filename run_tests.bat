@@ -7,7 +7,7 @@ echo ===========================================================================
 if not exist bin mkdir bin
 
 echo [1/21] A compilar fontes e testes...
-javac -encoding UTF-8 -cp ".;lib/jade.jar;lib/commons-codec-1.3.jar" -d bin src/Main.java src/agents/*.java src/environment/*.java src/ml/*.java src/metrics/*.java src/experiments/*.java src/test/*.java
+javac --release 21 -encoding UTF-8 -cp ".;lib/jade.jar;lib/commons-codec-1.3.jar" -d bin src/Main.java src/agents/*.java src/environment/*.java src/ml/*.java src/metrics/*.java src/experiments/*.java src/test/*.java
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERRO] Falha na compilação dos testes!
@@ -205,7 +205,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo.
-echo [21/21] A executar suite de validação da Fase 7 (Ablação Corrigida, Integração 3x3, 73 Agentes e Robustez)...
+echo [21/23] A executar suite de validação da Fase 7 (Ablação Corrigida, Integração 3x3 e Robustez)...
 java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Phase7AblationAndIntegrationTestSuite
 
 if %ERRORLEVEL% NEQ 0 (
@@ -215,7 +215,27 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo.
+echo [22/23] A executar suite do Passo 2/3 (Meteorologia, Emergência e Inspeção)...
+java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Passo2FunctionalToolsTestSuite
+
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERRO] Testes do Passo 2 falharam!
+    pause
+    exit /b %ERRORLEVEL%
+)
+
+echo.
+echo [23/23] A executar suite do Passo 3/3 (Prioridades, Limite Global 50, Velocidades e Fluidez)...
+java "-Djava.awt.headless=true" -cp "bin;lib/jade.jar;lib/commons-codec-1.3.jar" test.Passo3PriorityAndCirculationTestSuite
+
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERRO] Testes do Passo 3 falharam!
+    pause
+    exit /b %ERRORLEVEL%
+)
+
+echo.
 echo ================================================================================
-echo    TODAS AS 20 SUITES DE TESTES (313 TESTES - FASES 1 A 7) FORAM CONCLUÍDAS!
+echo    TODAS AS 22 SUITES DE TESTES (FASES 1 A 7 + PASSOS 2 E 3) CONCLUÍDAS!
 echo ================================================================================
 pause

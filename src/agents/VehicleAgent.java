@@ -361,9 +361,12 @@ public class VehicleAgent extends Agent {
         // Em YIELDING_EMERGENCY:
         // - Junto à linha de paragem com emergência próxima atrás: aguarda encostado para não cruzar o corredor central à frente dela
         // - No meio do segmento: abranda suavemente para facilitar ultrapassagem limpa pelo corredor central
+        boolean conflictsWithCorridorAtInter = (this.plannedIntent == CitySimulationGUI.ManeuverIntent.TURN_LEFT && p.getLaneIndex() == 0)
+                || (this.plannedIntent == CitySimulationGUI.ManeuverIntent.TURN_RIGHT && p.getLaneIndex() == 1);
         boolean holdAtStopLineForEmergency = (this.yieldState == VehicleYieldState.YIELDING_EMERGENCY)
                 && p.getDistanceToStopLine() >= 0.0 && p.getDistanceToStopLine() <= 24.0
-                && p.getEmergencyDistanceBehind() <= 200.0;
+                && p.getEmergencyDistanceBehind() <= 140.0
+                && (!p.isLightGreen() || conflictsWithCorridorAtInter);
         if (this.yieldState == VehicleYieldState.YIELDING_EMERGENCY && !shouldBrake && !holdAtStopLineForEmergency) {
             double distEm = p.getEmergencyDistanceBehind();
             effectiveMaxSpeed *= (distEm >= 0.0 && distEm <= 140.0) ? 0.50 : 0.72;

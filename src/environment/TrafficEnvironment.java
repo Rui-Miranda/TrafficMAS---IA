@@ -142,21 +142,35 @@ public class TrafficEnvironment {
     }
 
     /**
-     * Obtém o limite máximo de veículos normais (50).
+     * Obtém o limite global máximo de veículos ativos na rede (normais + prioritários = 50).
      */
     public int getMaxNormalVehicles() {
-        return FleetLifecycleManager.MAX_NORMAL_VEHICLES;
+        return FleetLifecycleManager.MAX_TOTAL_VEHICLES;
     }
 
     /**
-     * Obtém o número de veículos prioritários ativos (excluídos do limite de 50).
+     * Obtém o limite global máximo de veículos (50).
+     */
+    public int getMaxTotalVehicles() {
+        return FleetLifecycleManager.MAX_TOTAL_VEHICLES;
+    }
+
+    /**
+     * Obtém o total combinado de veículos ativos (normais + prioritários).
+     */
+    public int getTotalActiveVehicleCount() {
+        return FleetLifecycleManager.getInstance().getTotalActiveVehicleCount();
+    }
+
+    /**
+     * Obtém o número de veículos prioritários ativos (incluídos no limite global de 50).
      */
     public int getActivePriorityVehicleCount() {
         return FleetLifecycleManager.getInstance().getActivePriorityVehicleCount();
     }
 
     /**
-     * Verifica se a adição de novos veículos normais está disponível (< 50 ativos).
+     * Verifica se a adição de novos veículos normais está disponível (total normais + prioritários < 50).
      */
     public boolean isAddNormalVehicleAvailable() {
         return FleetLifecycleManager.getInstance().isAddNormalVehicleAvailable();

@@ -8,6 +8,7 @@ import environment.CitySimulationGUI;
 import environment.CitySimulationGUI.LightState;
 import environment.CorridorDefinition;
 import environment.CorridorDefinition.CorridorType;
+import environment.FleetLifecycleManager;
 import environment.IntersectionSafetyAuthority;
 import environment.IntersectionSafetyAuthority.ControlMode;
 import environment.IntersectionSafetyAuthority.CoordinationPolicy;
@@ -602,14 +603,14 @@ public class Phase65ACoordinationTestSuite {
             }
 
             int trafficLightAgents = 9 * 2; // 18 agentes semaforo
-            int regularVehicles = 50;
-            int emergencyVehicles = 3;
-            int centralAgents = 2; // Coordenador Central + Gestor de Frota
+            int regularVehicles = FleetLifecycleManager.DEFAULT_INITIAL_NORMAL_VEHICLES_3X3; // 47
+            int emergencyVehicles = FleetLifecycleManager.DEFAULT_INITIAL_PRIORITY_VEHICLES_3X3; // 3
+            int centralAgents = 2; // Coordenador Central + Gestor de Perturbacoes
             int totalAgents = trafficLightAgents + regularVehicles + emergencyVehicles + centralAgents;
 
-            boolean passed = totalAuthorities == 9 && totalAgents == 73;
-            reportTest("T25", "Operacao coordenada de 9 cruzamentos e 73 agentes JADE",
-                    passed, String.format("9 autoridades ativas, 18 semaforos + 53 veiculos + 2 centrais = %d agentes", totalAgents));
+            boolean passed = totalAuthorities == 9 && (regularVehicles + emergencyVehicles) == 50 && totalAgents == 70;
+            reportTest("T25", "Operacao coordenada de 9 cruzamentos e 70 agentes JADE (47+3=50 veiculos)",
+                    passed, String.format("9 autoridades ativas, 18 semaforos + 50 veiculos + 2 centrais = %d agentes", totalAgents));
         } catch (Exception e) {
             reportTest("T25", "Operacao coordenada de 73 agentes", false, "Excecao: " + e.getMessage());
         }

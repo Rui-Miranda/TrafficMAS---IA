@@ -25,10 +25,10 @@ import java.util.Locale;
  * - {@link agents.CentralCoordinationAgent}: 1 Agente de Coordenação Central da rede viária.
  * - {@link agents.DisruptionManagementAgent}: 1 Agente preditivo de perturbações com Machine Learning.
  * - {@link agents.TrafficLightAgent}: 18 Agentes semáforo adaptativos para os 9 cruzamentos (2 por cruzamento).
- * - {@link agents.VehicleAgent}: 50 Viaturas autónomas regulares iniciais (limite dinâmico 0..50).
- * - {@link agents.EmergencyVehicleAgent}: 3 Viaturas prioritárias excluídas do limite de 50
+ * - {@link agents.VehicleAgent}: 47 Viaturas autónomas regulares iniciais.
+ * - {@link agents.EmergencyVehicleAgent}: 3 Viaturas prioritárias incluídas no limite global de 50
  *   (1 ambulância, 1 bombeiros, 1 polícia).
- * Total na configuração inicial 3×3: 50 + 3 + 18 + 1 + 1 = 73 agentes JADE.
+ * Total na configuração inicial 3×3: 47 + 3 + 18 + 1 + 1 = 70 agentes JADE (frota total = 50 veículos).
  *
  * @author Equipa de Desenvolvimento TrafficMAS - ISPGaya
  */
@@ -148,7 +148,7 @@ public class Main {
                 tlEW.start();
             }
 
-            // 6. Lançamento da Frota Inicial (50 VehicleAgent + 3 EmergencyVehicleAgent em 3×3; ou frota legado em 2×2)
+            // 6. Lançamento da Frota Inicial (47 VehicleAgent + 3 EmergencyVehicleAgent = 50 veículos em 3×3; ou frota legado em 2×2)
             if (!mode2x2) {
                 fleet.initializeDefault3x3Fleet(container);
             } else {
@@ -160,7 +160,7 @@ public class Main {
             }
 
             // Aguarda conclusão do setup() assíncrono de todos os agentes JADE
-            int expectedAgents = mode2x2 ? 18 : 73;
+            int expectedAgents = mode2x2 ? 18 : 70;
             long deadline = System.currentTimeMillis() + 5000;
             while (System.currentTimeMillis() < deadline && fleet.getLiveJadeAgentsCount() < expectedAgents) {
                 Thread.sleep(50);
@@ -171,11 +171,11 @@ public class Main {
             }
 
             System.out.println("\n================================================================================");
-            System.out.println("[Main] AUDITORIA DE ARRANQUE DO ECOSSISTEMA JADE (FASE 6.2):");
-            System.out.println("  • Agentes Veículo Normal (VehicleAgent):          " + fleet.getActiveNormalVehicleCount()
-                    + " / " + fleet.getMaxNormalVehicles());
-            System.out.println("  • Agentes Veículo Prioritário (EmergencyAgent):   " + fleet.getActivePriorityVehicleCount()
-                    + " (excluídos do limite de 50)");
+            System.out.println("[Main] AUDITORIA DE ARRANQUE DO ECOSSISTEMA JADE (3x3):");
+            System.out.println("  • Agentes Veículo Normal (VehicleAgent):          " + fleet.getActiveNormalVehicleCount());
+            System.out.println("  • Agentes Veículo Prioritário (EmergencyAgent):   " + fleet.getActivePriorityVehicleCount());
+            System.out.println("  • Frota Total na Rede (Normais + Prioritários):   " + fleet.getTotalActiveVehicleCount()
+                    + " / " + fleet.getMaxTotalVehicles());
             System.out.println("  • Agentes Semáforo (TrafficLightAgent):           "
                     + fleet.getLiveJadeAgentsCountByType("TrafficLightAgent"));
             System.out.println("  • Agente Coordenador Central:                     "
@@ -485,11 +485,12 @@ public class Main {
         int totalJadeAgents = fleet.getLiveJadeAgentsCount();
         boolean oneToOneOk = fleet.verifyOneToOneCorrespondence();
 
-        boolean allChecksPassed = (normalAgents == 50)
-                && (priorityAgents == 3)
+        boolean allChecksPassed = (normalAgents == FleetLifecycleManager.DEFAULT_INITIAL_NORMAL_VEHICLES_3X3)
+                && (priorityAgents == FleetLifecycleManager.DEFAULT_INITIAL_PRIORITY_VEHICLES_3X3)
+                && ((normalAgents + priorityAgents) <= FleetLifecycleManager.MAX_TOTAL_VEHICLES)
                 && (tlAgents == 18)
                 && (centralAgents == 2)
-                && (totalJadeAgents == 73)
+                && (totalJadeAgents == 70)
                 && (ticksDelta > 0)
                 && (movedVehiclesCount > 0)
                 && (redViolations == 0)

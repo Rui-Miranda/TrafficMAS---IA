@@ -794,8 +794,9 @@ public class VehicleAutonomyTestSuite {
             flm.initializeDefault3x3Fleet(sharedContainer);
             Thread.sleep(400);
 
-            if (flm.getNormalVehicleCount() != 50) {
-                throw new AssertionError("Frota normal deve conter exatamente 50 viaturas. Encontrado: " + flm.getNormalVehicleCount());
+            if (flm.getNormalVehicleCount() != 47 || flm.getTotalActiveVehicleCount() != 50) {
+                throw new AssertionError("Frota deve conter 47 normais + 3 prioritarios = 50 total. Encontrado: "
+                        + flm.getNormalVehicleCount() + "/" + flm.getTotalActiveVehicleCount());
             }
 
             // Executa 10 ciclos físicos completos com agentes deliberando
@@ -804,15 +805,15 @@ public class VehicleAutonomyTestSuite {
             }
 
             int registered = 0;
-            for (int i = 1; i <= 50; i++) {
+            for (int i = 1; i <= 47; i++) {
                 String id = String.format("Carro_%02d", i);
                 if (VehicleControlGateway.getInstance().isAgentRegistered(id)) {
                     registered++;
                 }
             }
 
-            if (registered != 50) {
-                throw new AssertionError("Todos os 50 veículos devem ter agentes JADE registados no Gateway. Encontrados: " + registered);
+            if (registered != 47) {
+                throw new AssertionError("Todos os 47 veículos normais devem ter agentes JADE registados no Gateway. Encontrados: " + registered);
             }
 
             while (flm.getActiveNormalVehicleCount() > 0) {

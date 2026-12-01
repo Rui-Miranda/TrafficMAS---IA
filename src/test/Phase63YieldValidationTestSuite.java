@@ -725,7 +725,7 @@ public class Phase63YieldValidationTestSuite {
         if (sharedContainer != null) {
             FleetLifecycleManager.getInstance().initializeDefault3x3Fleet(sharedContainer);
         } else {
-            for (int i = 1; i <= 50; i++) {
+            for (int i = 1; i <= 47; i++) {
                 gui.addVehicle(String.format("Carro_%02d", i), 0, Color.BLUE);
             }
             gui.addVehicle("Ambulancia_INEM_01", 0, Color.WHITE);
@@ -741,9 +741,9 @@ public class Phase63YieldValidationTestSuite {
             gui.stepSimulationTick();
         }
 
-        check("18. Escala 3×3 com frota completa (50 normais + 3 prioritários) sem deadlocks",
-                normalCount == 50 && priorityCount == 3,
-                "normalCount=" + normalCount + ", priorityCount=" + priorityCount);
+        check("18. Escala 3×3 com frota completa (47 normais + 3 prioritários = 50 total) sem deadlocks",
+                normalCount == 47 && priorityCount == 3 && (normalCount + priorityCount) == 50,
+                "normalCount=" + normalCount + ", priorityCount=" + priorityCount + ", total=" + (normalCount + priorityCount));
     }
 
     private static void test19_JadeDecisionPhysicsGatewayCorrespondence() {

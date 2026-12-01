@@ -12,26 +12,30 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Gestor Centralizado do Ciclo de Vida da Frota e de Agentes JADE (Fase 6.1 — R2, R3, R4).
  *
  * Responsabilidades:
- * 1. Garantir o limite estrito de {@link #MAX_NORMAL_VEHICLES} (50) veículos normais ativos (intervalo [0, 50]).
- * 2. Excluir os veículos prioritários/emergência ({@code EmergencyVehicleAgent}) do limite dos 50 normais.
+ * 1. Garantir o limite global estrito de {@link #MAX_TOTAL_VEHICLES} (50) veículos ativos na rede
+ *    (normais + prioritários <= 50, arranque padrão 3×3: 47 normais + 3 prioritários = 50 veículos).
+ * 2. Incluir todas as viaturas (normais e prioritárias) na capacidade global máxima de 50 veículos.
  * 3. Manter a correspondência estrita 1:1 entre cada veículo gráfico ({@link CitySimulationGUI.VisualVehicle})
  *    e o respetivo agente JADE real ({@link agents.VehicleAgent} ou {@link agents.EmergencyVehicleAgent}).
- * 4. Disponibilizar APIs thread-safe para adicionar e remover veículos normais em execução sem recursos órfãos
- *    e sem eliminar veículos prioritários como efeito colateral.
+ * 4. Disponibilizar APIs thread-safe para adicionar e remover veículos normais e prioritários em execução
+ *    sem recursos órfãos e libertando capacidade global ao remover qualquer viatura.
  * 5. Impedir sobreposição física de veículos nas posições de spawn.
- * 6. Auditar a contagem real de agentes JADE ativos na configuração de referência (73 agentes).
+ * 6. Auditar a contagem real de agentes JADE ativos na configuração de referência (70 agentes em 3×3).
  *
- * @author Equipa de Desenvolvimento TrafficMAS - ISPGaya (Fase 6.1)
+ * @author Equipa de Desenvolvimento TrafficMAS - ISPGaya (Fase 6.1 / Passo 3)
  */
 public final class FleetLifecycleManager {
 
-    /** Limite máximo obrigatório de veículos normais ativos em simultâneo (R2 / R4) */
-    public static final int MAX_NORMAL_VEHICLES = 50;
+    /** Limite máximo global obrigatório de veículos na rede (normais + prioritários <= 50). */
+    public static final int MAX_TOTAL_VEHICLES = 50;
 
-    /** Configuração inicial padrão para a rede 3×3 (R2) */
-    public static final int DEFAULT_INITIAL_NORMAL_VEHICLES_3X3 = 50;
+    /** Teto máximo absoluto de veículos normais (50 quando não existem prioritários ativos). */
+    public static final int MAX_NORMAL_VEHICLES = MAX_TOTAL_VEHICLES;
 
-    /** Configuração inicial recomendada de veículos prioritários fora do limite de 50 (R3) */
+    /** Configuração inicial padrão para a rede 3×3 (47 normais + 3 prioritários = 50 total). */
+    public static final int DEFAULT_INITIAL_NORMAL_VEHICLES_3X3 = 47;
+
+    /** Configuração inicial de veículos prioritários incluídos no limite global de 50 veículos. */
     public static final int DEFAULT_INITIAL_PRIORITY_VEHICLES_3X3 = 3;
 
     /** Paleta de cores distintas para viaturas regulares autónomas */
@@ -166,17 +170,52 @@ public final class FleetLifecycleManager {
     }
 
     /**
-     * Obtém o limite máximo permitido de veículos normais (50).
+     * Obtém o limite global máximo de veículos na simulação (normais + prioritários = 50).
      */
-    public int getMaxNormalVehicles() {
-        return MAX_NORMAL_VEHICLES;
+    public int getMaxTotalVehicles() {
+        return MAX_TOTAL_VEHICLES;
     }
 
     /**
-     * Indica se é permitido adicionar mais um veículo normal (true se ativos < 50).
+     * Obtém o total combinado atual de veículos ativos (normais + prioritários).
+     */
+    public int getTotalActiveVehicleCount() {
+        return normalControllers.size() + priorityControllers.size();
+    }
+
+    /**
+     * Devolve o número de vagas livres restantes na capacidade global de 50 veículos.
+     */
+    public int getRemainingFleetCapacity() {
+        return Math.max(0, MAX_TOTAL_VEHICLES - getTotalActiveVehicleCount());
+    }
+
+    /**
+     * Obtém o limite máximo teórico de veículos normais (50 se 0 prioritários; caso contrário 50 - prioritários).
+     */
+    public int getMaxNormalVehicles() {
+        return MAX_TOTAL_VEHICLES;
+    }
+
+    /**
+     * Devolve o máximo efetivo de veículos normais face ao número atual de prioritários ativos.
+     */
+    public int getEffectiveMaxNormalVehicles() {
+        return Math.max(0, MAX_TOTAL_VEHICLES - priorityControllers.size());
+    }
+
+    /**
+     * Indica se é permitido adicionar mais um veículo normal (true se total normais + prioritários < 50).
      */
     public boolean isAddNormalVehicleAvailable() {
-        return normalControllers.size() < MAX_NORMAL_VEHICLES;
+        return getTotalActiveVehicleCount() < MAX_TOTAL_VEHICLES;
+    }
+
+    /**
+     * Indica se é permitido adicionar mais um veículo prioritário (true se total normais + prioritários < 50).
+     */
+    public boolean isAddPriorityVehicleAvailable() {
+        return getTotalActiveVehicleCount() < MAX_TOTAL_VEHICLES;
     }
 
     /**
@@ -221,8 +260,11 @@ public final class FleetLifecycleManager {
         if (vehicleId == null || vehicleId.trim().isEmpty()) {
             return false;
         }
-        if (normalControllers.size() >= MAX_NORMAL_VEHICLES) {
-            return false; // Limite estrito de 50 veículos normais atingido
+        if (getTotalActiveVehicleCount() >= MAX_TOTAL_VEHICLES) {
+            return false; // Limite global estrito de 50 veículos (normais + prioritários) atingido
+        }
+        if (getTotalActiveVehicleCount() >= MAX_TOTAL_VEHICLES) {
+            return false; // Limite global estrito de 50 veículos (normais + prioritários) atingido
         }
         if (normalControllers.containsKey(vehicleId) || priorityControllers.containsKey(vehicleId)
                 || infrastructureControllers.containsKey(vehicleId)) {
@@ -489,7 +531,7 @@ public final class FleetLifecycleManager {
     }
 
     /**
-     * Cria e inicia um veículo prioritário (EmergencyVehicleAgent) fora do limite de 50 veículos normais.
+     * Cria e inicia um veículo prioritário (EmergencyVehicleAgent) incluído no limite global de 50 veículos.
      *
      * @param vehicleId Identificador único (ex: "Ambulancia_INEM_01", "Bombeiros_Sapadores_01", "Viatura_Policia_01")
      * @param direction Direção inicial (0=N->S, 1=S->N, 2=W->E, 3=E->W)
@@ -502,6 +544,9 @@ public final class FleetLifecycleManager {
                                                    int urgencyLevel, boolean activeMission) {
         if (vehicleId == null || vehicleId.trim().isEmpty()) {
             return false;
+        }
+        if (getTotalActiveVehicleCount() >= MAX_TOTAL_VEHICLES) {
+            return false; // Limite global estrito de 50 veículos (normais + prioritários) atingido
         }
         if (normalControllers.containsKey(vehicleId) || priorityControllers.containsKey(vehicleId)
                 || infrastructureControllers.containsKey(vehicleId)) {
@@ -518,6 +563,7 @@ public final class FleetLifecycleManager {
 
         CitySimulationGUI gui = CitySimulationGUI.getInstance();
         gui.spawnVehicleSafely(vehicleId, direction, color, true, normalizedCategory, slotIndex);
+        gui.setVehicleActiveMission(vehicleId, activeMission);
 
         try {
             AgentController controller = activeContainer.createNewAgent(

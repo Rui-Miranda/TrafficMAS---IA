@@ -353,14 +353,14 @@ public class Phase7AblationAndIntegrationTestSuite {
         FleetLifecycleManager flm = FleetLifecycleManager.getInstance();
         flm.reset();
 
-        int normalMax = FleetLifecycleManager.MAX_NORMAL_VEHICLES; // 50
+        int normalDefault = FleetLifecycleManager.DEFAULT_INITIAL_NORMAL_VEHICLES_3X3; // 47
+        int emerg = FleetLifecycleManager.DEFAULT_INITIAL_PRIORITY_VEHICLES_3X3; // 3
         int lights = topo.getTrafficLightAgentCount(); // 18
         int central = 2; // CentralCoordinationAgent + DisruptionManagementAgent
-        int emerg = 3; // Ambulance, Fire, Police
 
-        int totalExpected = normalMax + lights + central + emerg;
-        if (totalExpected != 73) {
-            throw new AssertionError("Total de agentes deve ser rigorosamente 73. Encontrado: " + totalExpected);
+        int totalExpected = normalDefault + emerg + lights + central;
+        if (normalDefault + emerg != FleetLifecycleManager.MAX_TOTAL_VEHICLES || totalExpected != 70) {
+            throw new AssertionError("Total de agentes deve ser 70 (47+3+18+2, teto 50 veiculos). Encontrado: " + totalExpected);
         }
         if (topo.getIntersectionCount() != 9) {
             throw new AssertionError("Topologia 3x3 deve ter 9 cruzamentos");

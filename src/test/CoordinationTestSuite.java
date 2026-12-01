@@ -327,12 +327,17 @@ public class CoordinationTestSuite {
      */
     private static void testIntegracaoAgentesJADEReais() throws Exception {
         Runtime rt = Runtime.instance();
-        Profile p = new ProfileImpl();
-        p.setParameter(Profile.MAIN_HOST, "localhost");
-        p.setParameter(Profile.MAIN_PORT, "1099");
-        p.setParameter(Profile.GUI, "false");
-
-        AgentContainer container = rt.createMainContainer(p);
+        AgentContainer container = null;
+        for (int port : new int[] { 1099, 1199, 1299, 1399 }) {
+            try {
+                Profile p = new ProfileImpl();
+                p.setParameter(Profile.MAIN_HOST, "localhost");
+                p.setParameter(Profile.MAIN_PORT, String.valueOf(port));
+                p.setParameter(Profile.GUI, "false");
+                container = rt.createMainContainer(p);
+                if (container != null) break;
+            } catch (Throwable ignored) {}
+        }
 
         try {
             // Lança o Coordenador Central

@@ -182,7 +182,7 @@ public class Phase62CValidationTestSuite {
             }
 
             fleet.initializeDefault3x3Fleet(sharedContainer);
-            awaitAgentCount(73, 6000);
+            awaitAgentCount(70, 6000);
             CitySimulationGUI.getInstance().refreshControlPanels();
 
         } catch (Exception e) {
@@ -542,9 +542,9 @@ public class Phase62CValidationTestSuite {
         int visual = gui.getVisualVehiclesSnapshot().size();
         int jade = fleet.getLiveJadeAgentsCount();
 
-        boolean ok = (normal == 50) && (priority == 3) && (visual == 53) && (jade == 73);
+        boolean ok = (normal == 47) && (priority == 3) && (visual == 50) && (jade == 70);
 
-        check("T18: Frota inicial com 50 normais + 3 prioritários (53 visuais, 73 JADE)",
+        check("T18: Frota inicial com 47 normais + 3 prioritários (50 visuais, 70 JADE)",
                 ok,
                 "normais=" + normal + ", prioritarios=" + priority + ", visuais=" + visual + ", jadeTotal=" + jade);
     }
@@ -554,17 +554,19 @@ public class Phase62CValidationTestSuite {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
 
         LifecycleOperationResult res = gui.performInteractiveRemoveNormalVehicle(null);
-        awaitAgentCount(72, 3000);
+        awaitAgentCount(69, 3000);
         gui.refreshFleetControlState();
 
         boolean ok = res.success
-                && (fleet.getActiveNormalVehicleCount() == 49)
+                && (fleet.getActiveNormalVehicleCount() == 46)
                 && (fleet.getActivePriorityVehicleCount() == 3)
+                && (fleet.getTotalActiveVehicleCount() == 49)
                 && gui.isAddVehicleButtonEnabled();
 
         check("T19: Remoção 50 -> 49 reativa imediatamente o botão Adicionar",
                 ok,
                 "removido=" + res.vehicleId + ", normais=" + fleet.getActiveNormalVehicleCount()
+                        + ", total=" + fleet.getTotalActiveVehicleCount()
                         + ", btnAdd.enabled=" + gui.isAddVehicleButtonEnabled());
     }
 
@@ -573,16 +575,18 @@ public class Phase62CValidationTestSuite {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
 
         LifecycleOperationResult res = gui.performInteractiveAddNormalVehicle();
-        awaitAgentCount(73, 3000);
+        awaitAgentCount(70, 3000);
         gui.refreshFleetControlState();
 
         boolean ok = res.success
-                && (fleet.getActiveNormalVehicleCount() == 50)
+                && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
                 && (!gui.isAddVehicleButtonEnabled());
 
         check("T20: Adição 49 -> 50 desativa imediatamente o botão Adicionar",
                 ok,
                 "adicionado=" + res.vehicleId + ", normais=" + fleet.getActiveNormalVehicleCount()
+                        + ", total=" + fleet.getTotalActiveVehicleCount()
                         + ", btnAdd.enabled=" + gui.isAddVehicleButtonEnabled());
     }
 
@@ -593,12 +597,13 @@ public class Phase62CValidationTestSuite {
         LifecycleOperationResult rejected = gui.performInteractiveAddNormalVehicle();
 
         boolean ok = (!rejected.success)
-                && (fleet.getActiveNormalVehicleCount() == 50)
+                && (fleet.getActiveNormalVehicleCount() == 47)
+                && (fleet.getTotalActiveVehicleCount() == 50)
                 && (!gui.isAddVehicleButtonEnabled());
 
-        check("T21: Bloqueio estrito de adição acima de 50 veículos normais",
+        check("T21: Bloqueio estrito de adição acima do limite global de 50 veículos",
                 ok,
-                "rejected.success=" + rejected.success + ", normais=" + fleet.getActiveNormalVehicleCount());
+                "rejected.success=" + rejected.success + ", total=" + fleet.getTotalActiveVehicleCount());
     }
 
     private static void test22_StrictCorrespondenceVisualToJadeAgents() {
@@ -607,7 +612,7 @@ public class Phase62CValidationTestSuite {
         VehicleControlGateway gw = VehicleControlGateway.getInstance();
 
         // Aguarda que o agente recentemente adicionado no T20 conclua o seu setup() e registo no gateway
-        awaitAgentCount(73, 2000);
+        awaitAgentCount(70, 2000);
         long deadline = System.currentTimeMillis() + 2000L;
         boolean allMatched = false;
         while (System.currentTimeMillis() < deadline) {
@@ -625,7 +630,7 @@ public class Phase62CValidationTestSuite {
                     }
                 }
             }
-            if (allMatched && fleet.getActiveNormalVehicleCount() == 50) {
+            if (allMatched && fleet.getActiveNormalVehicleCount() == 47) {
                 break;
             }
             try { Thread.sleep(50); } catch (InterruptedException ignored) {}
@@ -633,7 +638,7 @@ public class Phase62CValidationTestSuite {
 
         check("T22: Correspondência estrita 1:1 entre veículos visuais e agentes JADE",
                 allMatched,
-                "50 veículos normais verificados no FleetLifecycleManager e Gateway");
+                "47 normais + 3 prioritários (50 totais) verificados no FleetLifecycleManager e Gateway");
     }
 
     private static void test23_EDTNonBlockingResponsiveness() {

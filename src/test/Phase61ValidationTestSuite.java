@@ -81,13 +81,13 @@ public class Phase61ValidationTestSuite {
             runTest("11. Tratamento correto de destinos inalcançáveis com vias bloqueadas", Phase61ValidationTestSuite::test12AStarUnreachableDestination);
             runTest("12. Recálculo dinâmico de rota A* quando via intermédia fica bloqueada", Phase61ValidationTestSuite::test13AStarDynamicReroutingOnBlockedEdge);
             runTest("13. Execução efetiva da rota A* pelos veículos na simulação 3×3", Phase61ValidationTestSuite::test14VehicleExecutesAStarRouteInSimulation);
-            runTest("14. Ausência de sobreposição física no spawn inicial de 50 normais + 3 prioritários", Phase61ValidationTestSuite::test19NonOverlappingSpawn53Vehicles);
+            runTest("14. Ausência de sobreposição física no spawn inicial de 47 normais + 3 prioritários (50 total)", Phase61ValidationTestSuite::test19NonOverlappingSpawn53Vehicles);
             runTest("15. Respeito pelo sinal vermelho nos 9 cruzamentos (0 violações)", Phase61ValidationTestSuite::test20RedLightRespect9Intersections);
             runTest("16. Contagem de travessias e filas nos 9 cruzamentos sem dupla contagem", Phase61ValidationTestSuite::test21Metrics9IntersectionsNoDoubleCount);
-            runTest("17. Registo de 18 TrafficLightAgent no DF e arranque com 73 agentes JADE", Phase61ValidationTestSuite::test02And15Jade73AgentsAnd18TrafficLightsInDF);
-            runTest("18. Exclusão dos 3 veículos prioritários do limite de 50 normais", Phase61ValidationTestSuite::test16PriorityVehiclesExcludedFrom50Limit);
-            runTest("19. Bloqueio de adição acima de 50 veículos normais", Phase61ValidationTestSuite::test17BlockAdditionAbove50NormalVehicles);
-            runTest("20. Remoção segura de veículos normais até 0 e re-adição até 50 sem afetar prioritários", Phase61ValidationTestSuite::test18RemoveDownToZeroAndAddBackTo50);
+            runTest("17. Registo de 18 TrafficLightAgent no DF e arranque com 70 agentes JADE (47+3+18+2)", Phase61ValidationTestSuite::test02And15Jade73AgentsAnd18TrafficLightsInDF);
+            runTest("18. Inclusão dos 3 veículos prioritários no limite global de 50 veículos", Phase61ValidationTestSuite::test16PriorityVehiclesExcludedFrom50Limit);
+            runTest("19. Bloqueio de adição acima de 50 veículos totais na rede", Phase61ValidationTestSuite::test17BlockAdditionAbove50NormalVehicles);
+            runTest("20. Remoção segura de veículos normais até 0 e re-adição até ao teto global de 50", Phase61ValidationTestSuite::test18RemoveDownToZeroAndAddBackTo50);
             runTest("21. Restauro limpo do modo de compatibilidade 2×2 (4 cruzamentos)", Phase61ValidationTestSuite::test22BackwardCompatibility2x2Mode);
         } finally {
             if (sharedContainer != null) {
@@ -491,12 +491,12 @@ public class Phase61ValidationTestSuite {
         sim.cleanup();
     }
 
-    // 19. Ausência de sobreposição no spawn inicial dos 50 veículos normais + 3 prioritários
+    // 19. Ausência de sobreposição no spawn inicial dos 47 normais + 3 prioritários (teto global 50 do Passo 3)
     private static void test19NonOverlappingSpawn53Vehicles() {
         NetworkTopologyConfig.activate3x3();
         CitySimulationGUI gui = new CitySimulationGUI(true);
 
-        for (int i = 1; i <= 50; i++) {
+        for (int i = 1; i <= 47; i++) {
             String id = String.format("Carro_%02d", i);
             int dir = (i - 1) % 4;
             gui.spawnVehicleSafely(id, dir, Color.BLUE, false, "NORMAL", i - 1);
@@ -506,8 +506,8 @@ public class Phase61ValidationTestSuite {
         gui.spawnVehicleSafely("Viatura_Policia_01", 3, Color.WHITE, true, "POLICE", 102);
 
         List<CitySimulationGUI.VisualVehicle> all = gui.getVisualVehiclesSnapshot();
-        if (all.size() != 53) {
-            throw new AssertionError("Esperados 53 veículos instanciados, obtidos: " + all.size());
+        if (all.size() != 50) {
+            throw new AssertionError("Esperados 50 veículos totais instanciados, obtidos: " + all.size());
         }
 
         // Verifica que nenhum par de veículos na mesma direção e faixa se sobrepõe
@@ -612,12 +612,12 @@ public class Phase61ValidationTestSuite {
             tlEw.start();
         }
 
-        // 50 VehicleAgent normais (Carro_01 a Carro_50) + 3 EmergencyVehicleAgent prioritários
+        // 47 VehicleAgent normais + 3 EmergencyVehicleAgent prioritários = 50 veículos (70 agentes JADE no Passo 3)
         fleet.initializeDefault3x3Fleet(sharedContainer);
 
-        // Aguarda setup() dos 73 agentes JADE
+        // Aguarda setup() dos 70 agentes JADE
         long deadline = System.currentTimeMillis() + 6000;
-        while (System.currentTimeMillis() < deadline && fleet.getLiveJadeAgentsCount() < 73) {
+        while (System.currentTimeMillis() < deadline && fleet.getLiveJadeAgentsCount() < 70) {
             Thread.sleep(50);
         }
 
@@ -625,14 +625,14 @@ public class Phase61ValidationTestSuite {
             throw new AssertionError("Esperados 18 TrafficLightAgent ativos, obtidos: "
                     + fleet.getLiveJadeAgentsCountByType("TrafficLightAgent"));
         }
-        if (fleet.getActiveNormalVehicleCount() != 50) {
-            throw new AssertionError("Esperados 50 VehicleAgent normais ativos, obtidos: " + fleet.getActiveNormalVehicleCount());
+        if (fleet.getActiveNormalVehicleCount() != 47) {
+            throw new AssertionError("Esperados 47 VehicleAgent normais ativos, obtidos: " + fleet.getActiveNormalVehicleCount());
         }
         if (fleet.getActivePriorityVehicleCount() != 3) {
             throw new AssertionError("Esperados 3 EmergencyVehicleAgent ativos, obtidos: " + fleet.getActivePriorityVehicleCount());
         }
-        if (fleet.getLiveJadeAgentsCount() != 73) {
-            throw new AssertionError("Esperados 73 agentes JADE ativos (50+3+18+1+1), obtidos: " + fleet.getLiveJadeAgentsCount());
+        if (fleet.getLiveJadeAgentsCount() != 70) {
+            throw new AssertionError("Esperados 70 agentes JADE ativos (47+3+18+1+1), obtidos: " + fleet.getLiveJadeAgentsCount());
         }
 
         // Verifica registo efetivo dos 18 agentes TrafficLightAgent no Directory Facilitator (DF)
@@ -651,41 +651,41 @@ public class Phase61ValidationTestSuite {
         }
     }
 
-    // 16. Exclusão dos veículos prioritários do limite de 50
+    // 16. Inclusão dos veículos prioritários no limite global de 50 veículos (Passo 3)
     private static void test16PriorityVehiclesExcludedFrom50Limit() {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
-        if (fleet.getActiveNormalVehicleCount() != 50) {
-            throw new AssertionError("Contagem de veículos normais deve ser 50, obtida: " + fleet.getActiveNormalVehicleCount());
+        if (fleet.getActiveNormalVehicleCount() != 47) {
+            throw new AssertionError("Contagem de veículos normais deve ser 47 (47+3=50), obtida: " + fleet.getActiveNormalVehicleCount());
         }
         if (fleet.getActivePriorityVehicleCount() != 3) {
-            throw new AssertionError("Os 3 veículos prioritários devem coexistir fora do limite de 50 normais.");
+            throw new AssertionError("Os 3 veículos prioritários devem coexistir dentro do teto global de 50.");
         }
-        if (fleet.getMaxNormalVehicles() != 50) {
-            throw new AssertionError("Limite máximo de veículos normais deve ser 50.");
+        if (fleet.getTotalActiveVehicleCount() != 50 || fleet.getMaxTotalVehicles() != 50) {
+            throw new AssertionError("Capacidade global deve ser 50/50.");
         }
     }
 
-    // 17. Adição de veículos normais até 50 e bloqueio acima de 50
+    // 17. Bloqueio estrito acima de 50 veículos totais na rede
     private static void test17BlockAdditionAbove50NormalVehicles() {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
         if (fleet.isAddNormalVehicleAvailable()) {
-            throw new AssertionError("Adição de veículo normal deveria estar indisponível quando já existem 50.");
+            throw new AssertionError("Adição de veículo normal deveria estar indisponível com 50 veículos totais na rede.");
         }
         String addedId = fleet.addNormalVehicle();
         if (addedId != null) {
-            throw new AssertionError("Tentativa de adicionar o 51.º veículo normal deveria ser rejeitada!");
+            throw new AssertionError("Tentativa de adicionar o 51.º veículo total deveria ser rejeitada!");
         }
-        if (fleet.getActiveNormalVehicleCount() != 50) {
-            throw new AssertionError("Contagem normal alterada indevidamente após rejeição: " + fleet.getActiveNormalVehicleCount());
+        if (fleet.getTotalActiveVehicleCount() != 50) {
+            throw new AssertionError("Contagem total alterada indevidamente após rejeição: " + fleet.getTotalActiveVehicleCount());
         }
     }
 
-    // 18. Remoção de veículos normais até 0 sem erro e sem afetar prioritários, e adição de novo até 50
+    // 18. Remoção de veículos normais até 0 sem erro e sem afetar prioritários, e adição de novo até ao teto global (47+3=50)
     private static void test18RemoveDownToZeroAndAddBackTo50() throws Exception {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
 
-        // Remove todos os 50 veículos normais um a um até 0
-        for (int rem = 50; rem >= 1; rem--) {
+        // Remove todos os 47 veículos normais um a um até 0
+        for (int rem = 47; rem >= 1; rem--) {
             String removedId = fleet.removeNormalVehicle();
             if (removedId == null) {
                 throw new AssertionError("Falha ao remover veículo normal quando restavam " + rem);
@@ -706,10 +706,10 @@ public class Phase61ValidationTestSuite {
             throw new AssertionError("Os 3 veículos prioritários foram afetados pela remoção da frota normal!");
         }
 
-        // Agora adiciona novamente veículos normais até 50
-        for (int add = 1; add <= 50; add++) {
+        // Agora adiciona novamente veículos normais até preencher a capacidade global (47 normais + 3 prioritários = 50)
+        for (int add = 1; add <= 47; add++) {
             if (!fleet.isAddNormalVehicleAvailable()) {
-                throw new AssertionError("Adição deveria estar disponível antes de atingir 50 (atual=" + (add - 1) + ")");
+                throw new AssertionError("Adição deveria estar disponível antes de atingir 50 totais (atual=" + fleet.getTotalActiveVehicleCount() + ")");
             }
             String addId = fleet.addNormalVehicle();
             if (addId == null) {
@@ -719,12 +719,13 @@ public class Phase61ValidationTestSuite {
 
         // Aguarda setup() dos novos agentes JADE criados
         long deadline = System.currentTimeMillis() + 4000;
-        while (System.currentTimeMillis() < deadline && fleet.getActiveNormalVehicleCount() < 50) {
+        while (System.currentTimeMillis() < deadline && fleet.getActiveNormalVehicleCount() < 47) {
             Thread.sleep(50);
         }
 
-        if (fleet.getActiveNormalVehicleCount() != 50) {
-            throw new AssertionError("Esperados 50 veículos normais após re-adição, obtidos: " + fleet.getActiveNormalVehicleCount());
+        if (fleet.getActiveNormalVehicleCount() != 47 || fleet.getTotalActiveVehicleCount() != 50) {
+            throw new AssertionError("Esperados 47 normais e 50 totais após re-adição, obtidos: "
+                    + fleet.getActiveNormalVehicleCount() + "/" + fleet.getTotalActiveVehicleCount());
         }
         if (fleet.getActivePriorityVehicleCount() != 3) {
             throw new AssertionError("Esperados 3 veículos prioritários intocados, obtidos: " + fleet.getActivePriorityVehicleCount());

@@ -67,7 +67,8 @@ public class CitySimulationGUI {
         public String yieldingToEmergencyId = null;
         public EmergencyMission mission = null;
         public int urgencyLevel = 3;
-        public boolean activeMission = true;
+        public volatile boolean activeMission = true;
+        public volatile boolean missionDeactivationPending = false;
         public boolean yieldRecorded = false;
         public double currentLateralOffsetPx = 0.0;
         public boolean usingCentralCorridor = false;
@@ -158,8 +159,16 @@ public class CitySimulationGUI {
     // Lista thread-safe de veículos ativos
     private final List<VisualVehicle> vehicles = new CopyOnWriteArrayList<>();
 
-    // Auditoria de segurança (zero atravessamentos no vermelho)
+    // Escala física calibrada de velocidades:
+    //   2.40 px/tick * 30 ticks/s = 72 px/s (escala urbana ~0.193 m/px => 50.0 km/h em vias livres)
+    //   2.85 px/tick * 30 ticks/s = 85.5 px/s (~59.4 km/h em missão de emergência ativa)
+    public static final double NORMAL_MAX_SPEED_PX_TICK = 2.4;
+    public static final double EMERGENCY_MAX_SPEED_PX_TICK = 2.85;
+    public static final double SPEED_DISPLAY_KMH_PER_PX_TICK = 50.0 / NORMAL_MAX_SPEED_PX_TICK;
+
+    // Auditoria de segurança (zero atravessamentos não autorizados no vermelho)
     private final AtomicInteger redLightViolationsCount = new AtomicInteger(0);
+    private final AtomicInteger authorizedEmergencyRedCrossingsCount = new AtomicInteger(0);
     private final AtomicInteger spawnSequence = new AtomicInteger(0);
 
     // Prevenção geométrica rigorosa de colisões/sobreposições visuais (OBB / SAT)
@@ -191,7 +200,7 @@ public class CitySimulationGUI {
     private Timer simulationTimer;
 
     // =========================================================================
-    // FASE 6.2 — PAINEL INTERATIVO DE GESTÃO DA FROTA (50 NORMAIS + PRIORITÁRIOS)
+    // FASE 6.2 / PASSO 3 — PAINEL INTERATIVO DE GESTÃO DA FROTA (LIMITE GLOBAL = 50)
     // =========================================================================
     public static final int CONTROL_BAR_HEIGHT = 86;
     private JButton btnAddVehicle;
@@ -200,7 +209,7 @@ public class CitySimulationGUI {
     private JLabel lblNormalCount;
     private JLabel lblPriorityCount;
     private JLabel lblFleetFeedback;
-    private volatile String lastFleetActionMessage = "Frota inicial pronta (Limite: 50 normais | Prioritários excluídos)";
+    private volatile String lastFleetActionMessage = "Frota inicial pronta (Capacidade global: 50 veículos)";
     private volatile boolean addVehicleEnabledFlag = true;
     private volatile boolean removeVehicleEnabledFlag = false;
     private boolean updatingComboItems = false;
@@ -603,7 +612,7 @@ public class CitySimulationGUI {
         btnBatchAdd5 = new JButton("+5 Lote");
         btnBatchAdd5.setFont(new Font("Segoe UI", Font.BOLD, 10));
         btnBatchAdd5.setFocusPainted(false);
-        btnBatchAdd5.setToolTipText("Adicionar 5 veículos normais autónomos (até ao limite de 50)");
+        btnBatchAdd5.setToolTipText("Adicionar até 5 veículos normais autónomos (limite global de 50 veículos na rede)");
         btnBatchAdd5.addActionListener(e -> triggerBatchAddAsync(5));
 
         btnBatchRemove5 = new JButton("-5 Lote");
@@ -904,7 +913,7 @@ public class CitySimulationGUI {
         controlBarPanel.setBorder(new EmptyBorder(6, 12, 6, 12));
         controlBarPanel.setPreferredSize(new Dimension(topology.getWorldWidth(), CONTROL_BAR_HEIGHT));
 
-        // 1. Painel Esquerdo: Gestão Interativa da Frota (50 Normais + Prioritários Excluídos)
+        // 1. Painel Esquerdo: Gestão Interativa da Frota (Limite Global 50 Veículos)
         JPanel fleetPanel = new JPanel(new GridLayout(2, 1, 2, 3));
         fleetPanel.setBackground(new Color(38, 46, 58));
         fleetPanel.setBorder(BorderFactory.createCompoundBorder(
@@ -914,13 +923,13 @@ public class CitySimulationGUI {
         JPanel fleetTopRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         fleetTopRow.setOpaque(false);
 
-        lblNormalCount = new JLabel("Normais: 0 / 50 (Máx: 50)");
+        lblNormalCount = new JLabel("Normais: 0 | Prioritários: 0");
         lblNormalCount.setFont(new Font("Segoe UI", Font.BOLD, 11));
         lblNormalCount.setForeground(new Color(95, 195, 255));
 
-        lblPriorityCount = new JLabel("| Prioritários: 0 (Excluídos)");
+        lblPriorityCount = new JLabel("| Total: 0 / 50");
         lblPriorityCount.setFont(new Font("Segoe UI", Font.BOLD, 11));
-        lblPriorityCount.setForeground(new Color(255, 110, 125));
+        lblPriorityCount.setForeground(new Color(255, 195, 95));
 
         btnAddVehicle = new JButton("+ Adicionar Veículo");
         btnAddVehicle.setFont(new Font("Segoe UI", Font.BOLD, 11));
@@ -1061,6 +1070,10 @@ public class CitySimulationGUI {
         return redLightViolationsCount.get();
     }
 
+    public int getAuthorizedEmergencyRedCrossingsCount() {
+        return authorizedEmergencyRedCrossingsCount.get();
+    }
+
     private void calculateFps() {
         fpsCounter++;
         long now = System.currentTimeMillis();
@@ -1164,14 +1177,12 @@ public class CitySimulationGUI {
             return existing;
         }
 
-        // Regra Fase 6.2: A contagem de veículos normais nunca pode ultrapassar 50 (prioritários excluídos)
-        if (!isEmergency) {
-            long currentNormals = vehicles.stream().filter(vv -> !vv.isEmergency).count();
-            if (currentNormals >= FleetLifecycleManager.MAX_NORMAL_VEHICLES) {
-                lastFleetActionMessage = "Limite máximo atingido (50/50 veículos normais). Adição bloqueada.";
-                refreshFleetControlState();
-                return null;
-            }
+        // Regra Passo 3: O limite global de veículos na rede é estritamente 50 (normais + prioritários)
+        if (vehicles.size() >= FleetLifecycleManager.MAX_TOTAL_VEHICLES) {
+            lastFleetActionMessage = "Limite global máximo atingido (" + vehicles.size() + "/"
+                    + FleetLifecycleManager.MAX_TOTAL_VEHICLES + " veículos na rede). Adição bloqueada.";
+            refreshFleetControlState();
+            return null;
         }
 
         NetworkTopologyConfig top = this.topology;
@@ -1245,7 +1256,7 @@ public class CitySimulationGUI {
             }
         }
 
-        double maxSpd = isEmergency ? 2.85 : 2.4;
+        double maxSpd = isEmergency ? EMERGENCY_MAX_SPEED_PX_TICK : NORMAL_MAX_SPEED_PX_TICK;
         VisualVehicle v = new VisualVehicle(id, chosenX, chosenY, maxSpd, chosenDir, color, ManeuverIntent.GO_STRAIGHT, chosenLane);
         v.laneIndex = chosenLane; // Garante correspondência exata entre laneIndex e a coordenada física escolhida
         v.isEmergency = isEmergency;
@@ -1448,6 +1459,7 @@ public class CitySimulationGUI {
         this.selectedVehicleId = null;
         this.lastVehicleActionFeedback = "Nenhum veículo selecionado. Faça duplo clique num veículo no mapa.";
         spawnSequence.set(0);
+        authorizedEmergencyRedCrossingsCount.set(0);
         VehicleControlGateway.getInstance().clear();
         refreshFleetControlState();
         refreshVehicleInspectionState();
@@ -1476,7 +1488,7 @@ public class CitySimulationGUI {
      */
     public void refreshFleetControlState() {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
-        final int maxNormal = fleet.getMaxNormalVehicles();
+        final int maxTotal = fleet.getMaxTotalVehicles();
         final int normalCount;
         final int priorityCount;
 
@@ -1487,10 +1499,11 @@ public class CitySimulationGUI {
             normalCount = (int) vehicles.stream().filter(v -> !v.isEmergency).count();
             priorityCount = (int) vehicles.stream().filter(v -> v.isEmergency).count();
         }
+        final int totalCount = normalCount + priorityCount;
 
         final String activeSelectedId = this.selectedVehicleId;
         final boolean hasSelectedRemovable = (activeSelectedId != null) && (getVisualVehicle(activeSelectedId) != null);
-        final boolean canAdd = (normalCount < maxNormal);
+        final boolean canAdd = (totalCount < maxTotal);
         final boolean canRemove = (normalCount > 0) || hasSelectedRemovable;
         this.addVehicleEnabledFlag = canAdd;
         this.removeVehicleEnabledFlag = canRemove;
@@ -1502,8 +1515,14 @@ public class CitySimulationGUI {
             if (btnAddVehicle != null) {
                 btnAddVehicle.setEnabled(canAdd);
                 btnAddVehicle.setToolTipText(canAdd
-                        ? "Adicionar 1 veículo normal autónomo JADE (" + normalCount + "/" + maxNormal + ")"
-                        : "Limite máximo de " + maxNormal + " veículos normais atingido (Desativado)");
+                        ? "Adicionar 1 veículo normal autónomo JADE (Total rede: " + totalCount + "/" + maxTotal + ")"
+                        : "Capacidade global máxima atingida (" + totalCount + "/" + maxTotal + " veículos na rede)");
+            }
+            if (btnBatchAdd5 != null) {
+                btnBatchAdd5.setEnabled(canAdd);
+                btnBatchAdd5.setToolTipText(canAdd
+                        ? "Adicionar até 5 veículos normais (Vagas livres: " + Math.max(0, maxTotal - totalCount) + ")"
+                        : "Capacidade global máxima atingida (" + totalCount + "/" + maxTotal + " veículos na rede)");
             }
             if (btnRemoveVehicle != null) {
                 btnRemoveVehicle.setEnabled(canRemove);
@@ -1512,14 +1531,14 @@ public class CitySimulationGUI {
                 } else if (normalCount > 0) {
                     btnRemoveVehicle.setToolTipText("Sem seleção no mapa: remover alvo do seletor (ou último normal) e encerrar agente JADE");
                 } else {
-                    btnRemoveVehicle.setToolTipText("Sem veículos ativos para remover (faça duplo clique num veículo no mapa ou adicione veículos normais)");
+                    btnRemoveVehicle.setToolTipText("Sem veículos ativos para remover (faça duplo clique num veículo no mapa ou adicione veículos)");
                 }
             }
             if (lblNormalCount != null) {
-                lblNormalCount.setText("Normais: " + normalCount + " / " + maxNormal + " (Máx: " + maxNormal + ")");
+                lblNormalCount.setText("Normais: " + normalCount + " | Prioritários: " + priorityCount);
             }
             if (lblPriorityCount != null) {
-                lblPriorityCount.setText("| Prioritários: " + priorityCount + " (Excluídos)");
+                lblPriorityCount.setText("| Total: " + totalCount + " / " + maxTotal);
             }
             if (lblFleetFeedback != null) {
                 lblFleetFeedback.setText("Estado Frota: " + lastFleetActionMessage);
@@ -1724,12 +1743,13 @@ public class CitySimulationGUI {
         FleetLifecycleManager fleet = FleetLifecycleManager.getInstance();
         String addedId = fleet.addNormalVehicle();
         boolean ok = (addedId != null);
+        int totalNow = fleet.getTotalActiveVehicleCount();
         String msg = ok
                 ? ("Adicionado com sucesso: " + addedId)
-                : ("Limite máximo atingido (" + fleet.getMaxNormalVehicles() + " veículos normais). Adição bloqueada.");
+                : ("Capacidade global atingida (" + totalNow + "/" + fleet.getMaxTotalVehicles() + " veículos na rede). Adição bloqueada.");
         FleetLifecycleManager.LifecycleOperationResult res = new FleetLifecycleManager.LifecycleOperationResult(
                 ok, addedId, fleet.getActiveNormalVehicleCount(), fleet.getActivePriorityVehicleCount(), msg);
-        this.lastFleetActionMessage = res.message + " (Normais: " + res.activeNormalCount + "/" + fleet.getMaxNormalVehicles() + ")";
+        this.lastFleetActionMessage = res.message + " (Total: " + totalNow + "/" + fleet.getMaxTotalVehicles() + ")";
         refreshFleetControlState();
         return res;
     }
@@ -1786,14 +1806,17 @@ public class CitySimulationGUI {
         }
 
         String msg;
+        int totalNow = fleet.getTotalActiveVehicleCount();
         if (ok && isPriorityTarget) {
             msg = "Viatura prioritária removida: " + removedId;
-            this.lastFleetActionMessage = msg + " (Prioritários: " + fleet.getActivePriorityVehicleCount() + ")";
+            this.lastFleetActionMessage = msg + " (Prioritários: " + fleet.getActivePriorityVehicleCount()
+                    + " | Total: " + totalNow + "/" + fleet.getMaxTotalVehicles() + ")";
         } else if (ok) {
             msg = usedMapSelection
                     ? ("Veículo selecionado removido: " + removedId)
                     : ("Removido (sem seleção no mapa): " + removedId);
-            this.lastFleetActionMessage = msg + " (Normais: " + fleet.getActiveNormalVehicleCount() + "/" + fleet.getMaxNormalVehicles() + ")";
+            this.lastFleetActionMessage = msg + " (Normais: " + fleet.getActiveNormalVehicleCount()
+                    + " | Total: " + totalNow + "/" + fleet.getMaxTotalVehicles() + ")";
         } else {
             msg = "Sem veículos ativos para remover ou ID inválido.";
             this.lastFleetActionMessage = msg;
@@ -1827,10 +1850,11 @@ public class CitySimulationGUI {
         }
         String msg = ok
                 ? ("Removido com sucesso: " + removedId)
-                : "Sem veículos normais ativos para remover (0/50) ou ID inválido.";
+                : "Sem veículos normais ativos para remover ou ID inválido.";
         FleetLifecycleManager.LifecycleOperationResult res = new FleetLifecycleManager.LifecycleOperationResult(
                 ok, removedId, fleet.getActiveNormalVehicleCount(), fleet.getActivePriorityVehicleCount(), msg);
-        this.lastFleetActionMessage = res.message + " (Normais: " + res.activeNormalCount + "/" + fleet.getMaxNormalVehicles() + ")";
+        this.lastFleetActionMessage = res.message + " (Total: " + fleet.getTotalActiveVehicleCount()
+                + "/" + fleet.getMaxTotalVehicles() + ")";
         refreshFleetControlState();
         return res;
     }
@@ -2172,7 +2196,7 @@ public class CitySimulationGUI {
                 } else {
                     status = vRef.inIntersection ? "No Cruzamento (A virar)" : (vRef.currentSpeed < 0.2 ? "Travado / Espera" : "Em Movimento");
                 }
-                String speedStr = String.format(Locale.ROOT, "%.1f km/h", vRef.currentSpeed * 10.0);
+                String speedStr = String.format(Locale.ROOT, "%.1f km/h", vRef.currentSpeed * SPEED_DISPLAY_KMH_PER_PX_TICK);
                 String laneStr = (vRef.laneIndex == 0) ? "Exterior (Direita)" : "Interior (Esquerda)";
                 String origStr = "C" + (vRef.originIntersectionId + 1);
                 String destStr = "C" + (vRef.destinationIntersectionId + 1);
@@ -2346,7 +2370,7 @@ public class CitySimulationGUI {
             v.mission = mission;
             if (mission != null) {
                 v.urgencyLevel = mission.getUrgencyLevel();
-                v.activeMission = mission.isActive();
+                applyMissionStateToVisualVehicle(v, mission.isActive());
             }
         }
         Agent ag = VehicleControlGateway.getInstance().getAgent(vehicleId);
@@ -2375,16 +2399,53 @@ public class CitySimulationGUI {
     public void setVehicleActiveMission(String vehicleId, boolean active) {
         VisualVehicle v = getVisualVehicle(vehicleId);
         if (v != null) {
-            v.activeMission = active;
-            if (v.mission != null) {
-                v.mission.setState(active ? EmergencyMission.MissionState.EN_ROUTE : EmergencyMission.MissionState.IDLE);
-            }
+            applyMissionStateToVisualVehicle(v, active);
         }
         Agent ag = VehicleControlGateway.getInstance().getAgent(vehicleId);
         if (ag instanceof agents.EmergencyVehicleAgent) {
             ((agents.EmergencyVehicleAgent) ag).setActiveMission(active);
         }
         refreshEmergencyControlState();
+    }
+
+    private void applyMissionStateToVisualVehicle(VisualVehicle v, boolean active) {
+        if (v == null) return;
+        v.activeMission = active;
+        if (v.mission != null) {
+            v.mission.setState(active ? EmergencyMission.MissionState.EN_ROUTE : EmergencyMission.MissionState.IDLE);
+        }
+        if (active) {
+            v.missionDeactivationPending = false;
+            if (v.isEmergency) {
+                v.maxSpeed = EMERGENCY_MAX_SPEED_PX_TICK;
+            }
+            if (v.offMapStandby) {
+                v.offMapReentryAtMillis = System.currentTimeMillis();
+            }
+        } else {
+            if (v.inIntersection || v.crossingIntersection >= 0) {
+                // Conclui com segurança a travessia/curva já iniciada antes de aplicar estado normal
+                v.missionDeactivationPending = true;
+            } else {
+                finalizeInactiveMissionState(v);
+            }
+        }
+    }
+
+    private void finalizeInactiveMissionState(VisualVehicle v) {
+        if (v == null) return;
+        v.missionDeactivationPending = false;
+        v.activeMission = false;
+        v.usingCentralCorridor = false;
+        v.exitingMap = false;
+        v.maxSpeed = NORMAL_MAX_SPEED_PX_TICK;
+        if (v.currentSpeed > NORMAL_MAX_SPEED_PX_TICK) {
+            v.currentSpeed = NORMAL_MAX_SPEED_PX_TICK;
+        }
+        int interCount = topology.getIntersectionCount();
+        for (int i = 0; i < interCount; i++) {
+            IntersectionSafetyAuthority.getAuthority(i).cancelEmergencyRequestForRemovedVehicle(v.id);
+        }
     }
 
     public EmergencyMission getEmergencyMission(String vehicleId) {
@@ -2682,8 +2743,9 @@ public class CitySimulationGUI {
                 break;
             }
         }
-        this.lastFleetActionMessage = "Lote adicionado: +" + added + " normais (Total: "
-                + FleetLifecycleManager.getInstance().getActiveNormalVehicleCount() + "/50)";
+        this.lastFleetActionMessage = "Lote adicionado: +" + added + " normais (Total frota: "
+                + FleetLifecycleManager.getInstance().getTotalActiveVehicleCount() + "/"
+                + FleetLifecycleManager.MAX_TOTAL_VEHICLES + ")";
         refreshFleetControlState();
         if (cityPanel != null) cityPanel.repaint();
         return added;
@@ -2699,8 +2761,9 @@ public class CitySimulationGUI {
                 break;
             }
         }
-        this.lastFleetActionMessage = "Lote removido: -" + removed + " normais (Total: "
-                + FleetLifecycleManager.getInstance().getActiveNormalVehicleCount() + "/50)";
+        this.lastFleetActionMessage = "Lote removido: -" + removed + " normais (Total frota: "
+                + FleetLifecycleManager.getInstance().getTotalActiveVehicleCount() + "/"
+                + FleetLifecycleManager.MAX_TOTAL_VEHICLES + ")";
         refreshFleetControlState();
         if (cityPanel != null) cityPanel.repaint();
         return removed;
@@ -3084,8 +3147,10 @@ public class CitySimulationGUI {
         totalCompletedPasses++;
         totalWaitTimeSeconds += wait;
 
-        if (v.isEmergency) {
+        if (v.isEmergency && v.activeMission && !v.missionDeactivationPending) {
             IntersectionSafetyAuthority.getAuthority(interIdx).notifyEmergencyCleared(v.id);
+        } else if (v.isEmergency && (!v.activeMission || v.missionDeactivationPending)) {
+            finalizeInactiveMissionState(v);
         }
     }
 
@@ -3280,7 +3345,7 @@ public class CitySimulationGUI {
                         }
                     } else if (decision.getAction() == VehicleAction.BRAKE) {
                         v.isBraking = true;
-                        double targetSpeed = Math.max(0.0, Math.min(decision.getTargetSpeed(), v.maxSpeed * globalSpeedMultiplier));
+                        double targetSpeed = Math.max(0.0, Math.min(decision.getTargetSpeed(), effectiveVehicleMaxSpeed(v) * globalSpeedMultiplier));
                         if (v.currentSpeed > targetSpeed) {
                             v.currentSpeed = Math.max(targetSpeed, v.currentSpeed - 0.16);
                         } else if (v.currentSpeed < targetSpeed) {
@@ -3301,10 +3366,10 @@ public class CitySimulationGUI {
                             v.currentStopStartMillis = 0;
                         }
                         double speedCap = (v.yieldState == VehicleYieldState.YIELD_NOT_SAFE && v.laneIndex == 1)
-                                ? (v.maxSpeed * 1.12 * globalSpeedMultiplier)
-                                : (v.maxSpeed * globalSpeedMultiplier);
+                                ? (effectiveVehicleMaxSpeed(v) * 1.12 * globalSpeedMultiplier)
+                                : (effectiveVehicleMaxSpeed(v) * globalSpeedMultiplier);
                         double targetSpeed = Math.min(decision.getTargetSpeed(), speedCap);
-                        boolean urgentLaunch = v.isEmergency || (emergInfo.detected && v.laneIndex == 1);
+                        boolean urgentLaunch = (v.isEmergency && v.activeMission) || (emergInfo.detected && v.laneIndex == 1);
                         if (v.wasStopped && !urgentLaunch) {
                             if (v.startDelayTicks < 3) {
                                 v.startDelayTicks++;
@@ -3319,12 +3384,12 @@ public class CitySimulationGUI {
                         } else {
                             v.wasStopped = false;
                             v.startDelayTicks = 0;
-                            double accel = v.isEmergency ? 0.14 : (urgentLaunch ? 0.12 : 0.08);
+                            double accel = (v.isEmergency && v.activeMission) ? 0.14 : (urgentLaunch ? 0.12 : 0.08);
                             v.currentSpeed = Math.min(targetSpeed, v.currentSpeed + accel);
                         }
                     }
                 }
-            } else if (requireAgentAutonomy && !v.isEmergency) {
+            } else if (requireAgentAutonomy && !(v.isEmergency && v.activeMission)) {
                 // Autonomia exigida mas sem agente registado -> paragem controlada
                 v.isBraking = true;
                 v.currentSpeed = Math.max(0.0, v.currentSpeed - 0.20);
@@ -3332,16 +3397,18 @@ public class CitySimulationGUI {
                 handleBoundaryWrapAround(v, top);
                 continue;
             } else {
-                // Fallback para viaturas de emergência ou testes unitários sem contentor JADE
+                // Fallback para viaturas sem contentor JADE vinculado em testes unitários
                 if (distToStopLine > 0.0 && distToStopLine <= 240.0 && nextIntersectionIdx >= 0) {
                     ensureValidAStarIntentForApproach(v, nextIntersectionIdx);
                 }
-                int fallbackDesiredLane = v.isEmergency
+                boolean activeEm = v.isEmergency && v.activeMission;
+                int fallbackDesiredLane = activeEm
                         ? (v.intent == ManeuverIntent.TURN_RIGHT ? 0 : 1)
                         : (v.intent == ManeuverIntent.TURN_RIGHT ? 0
                         : (v.intent == ManeuverIntent.TURN_LEFT ? 1 : v.laneIndex));
                 manageVehicleLanePositioning(v, top, fallbackDesiredLane, distToStopLine);
-                boolean shouldBrakeForSignal = approachingStopLine && signalNotGreen;
+                boolean shouldBrakeForSignal = approachingStopLine && signalNotGreen
+                        && !(activeEm && isIntersectionSafeForEmergencyCross(nextIntersectionIdx, axis));
                 boolean shouldBrake = blockedByLeader || shouldBrakeForSignal;
 
                 if (shouldBrake) {
@@ -3359,7 +3426,7 @@ public class CitySimulationGUI {
                             v.currentStopStartMillis = System.currentTimeMillis();
                         }
                     } else {
-                        double maxV = v.maxSpeed * globalSpeedMultiplier;
+                        double maxV = effectiveVehicleMaxSpeed(v) * globalSpeedMultiplier;
                         double decel = 0.09 / roadCond.getSafeDistanceFactor();
                         double targetSpeed = Math.max(0.30, Math.min(maxV, Math.sqrt(2.0 * decel * limitDist)));
                         if (v.currentSpeed > targetSpeed) {
@@ -3374,8 +3441,8 @@ public class CitySimulationGUI {
                         v.totalWaitMillis += (System.currentTimeMillis() - v.currentStopStartMillis);
                         v.currentStopStartMillis = 0;
                     }
-                    double effectiveMaxSpeed = v.maxSpeed * globalSpeedMultiplier;
-                    if (v.wasStopped && !v.isEmergency) {
+                    double effectiveMaxSpeed = effectiveVehicleMaxSpeed(v) * globalSpeedMultiplier;
+                    if (v.wasStopped && !activeEm) {
                         if (v.startDelayTicks < 3) {
                             v.startDelayTicks++;
                             v.currentSpeed = 0.0;
@@ -3389,7 +3456,7 @@ public class CitySimulationGUI {
                     } else {
                         v.wasStopped = false;
                         v.startDelayTicks = 0;
-                        double accel = v.isEmergency ? 0.14 : 0.08;
+                        double accel = activeEm ? 0.14 : 0.08;
                         v.currentSpeed = Math.min(effectiveMaxSpeed, v.currentSpeed + accel);
                     }
                 }
@@ -3398,6 +3465,7 @@ public class CitySimulationGUI {
             // 6. Invariante Físico de Segurança Absoluta (Anti-Colisão e Prioridade de Emergência Opção A)
             boolean emergencySafeRedPriority = v.isEmergency && v.activeMission
                     && nextIntersectionIdx >= 0
+                    && nextLight != LightState.GREEN
                     && isIntersectionSafeForEmergencyCross(nextIntersectionIdx, axis);
             boolean mustStopForSignal = approachingStopLine && signalNotGreen && !emergencySafeRedPriority;
             if (blockedByLeader || mustStopForSignal) {
@@ -3410,7 +3478,7 @@ public class CitySimulationGUI {
                     v.isBraking = true;
                     v.wasStopped = true;
                 } else {
-                    double maxV = v.maxSpeed * globalSpeedMultiplier;
+                    double maxV = effectiveVehicleMaxSpeed(v) * globalSpeedMultiplier;
                     double decel = 0.09 / roadCond.getSafeDistanceFactor();
                     double safeCap = Math.max(0.30, Math.min(maxV, Math.sqrt(2.0 * decel * limitDist)));
                     if (v.currentSpeed > safeCap) v.currentSpeed = safeCap;
@@ -3423,6 +3491,9 @@ public class CitySimulationGUI {
                     && !blockedByLeader) {
                 if (!isIntersectionExitBlocked(v, nextIntersectionIdx, top)
                         && !hasConflictingVehicleInIntersection(v, nextIntersectionIdx)) {
+                    if (emergencySafeRedPriority && nextLight == LightState.RED) {
+                        authorizedEmergencyRedCrossingsCount.incrementAndGet();
+                    }
                     v.crossingIntersection = nextIntersectionIdx;
                     double turnEntryTrigger = ((v.isEmergency && v.usingCentralCorridor)
                             || (v.intent == ManeuverIntent.TURN_RIGHT && v.laneIndex == 1)) ? -8.0 : 3.5;
@@ -3487,13 +3558,21 @@ public class CitySimulationGUI {
             v.headingAngle = candAngle;
 
             double newDist = top.getBumperDistanceToTargetStopLine(v.x, v.y, v.direction);
-            if (!v.isEmergency && oldDist > 0.5 && newDist < -0.5 && nextLight == LightState.RED && v.crossingIntersection < 0 && !v.inIntersection) {
+            if (!(v.isEmergency && v.activeMission) && oldDist > 0.5 && newDist < -0.5 && nextLight == LightState.RED && v.crossingIntersection < 0 && !v.inIntersection) {
                 redLightViolationsCount.incrementAndGet();
             }
 
             // 10. Wrap-around seguro quando um veículo sai das extremidades da malha urbana
             handleBoundaryWrapAround(v, top);
         }
+    }
+
+    private double effectiveVehicleMaxSpeed(VisualVehicle v) {
+        if (v == null) return NORMAL_MAX_SPEED_PX_TICK;
+        if (v.isEmergency && (!v.activeMission || v.missionDeactivationPending)) {
+            return Math.min(v.maxSpeed, NORMAL_MAX_SPEED_PX_TICK);
+        }
+        return v.maxSpeed;
     }
 
     public void setEmergencyExitingMap(String vehicleId, boolean exiting) {
@@ -3516,7 +3595,7 @@ public class CitySimulationGUI {
     }
 
     private void ensureValidAStarIntentForApproach(VisualVehicle v, int approachingIntersectionIdx) {
-        if (v.isEmergency && v.exitingMap) {
+        if (v.isEmergency && v.activeMission && v.exitingMap) {
             return;
         }
         long currentGraphVer = roadGraph.getGraphVersion();
@@ -3545,7 +3624,10 @@ public class CitySimulationGUI {
     }
 
     private void onVehicleExitedIntersection(VisualVehicle v, int exitedIntersectionIdx) {
-        if (v.isEmergency && v.exitingMap) {
+        if (v.isEmergency && v.missionDeactivationPending) {
+            finalizeInactiveMissionState(v);
+        }
+        if (v.isEmergency && v.activeMission && v.exitingMap) {
             v.intent = ManeuverIntent.GO_STRAIGHT;
             return;
         }
@@ -3717,7 +3799,7 @@ public class CitySimulationGUI {
 
     private EmergencyDetectionInfo detectRearEmergency(VisualVehicle v, NetworkTopologyConfig top) {
         EmergencyDetectionInfo info = new EmergencyDetectionInfo();
-        if (!yieldCooperationEnabled || v.isEmergency) return info; // Viaturas prioritárias não cedem a si próprias
+        if (!yieldCooperationEnabled || (v.isEmergency && v.activeMission)) return info; // Só viaturas sem prioridade ativa cedem passagem
 
         int corridor = (v.direction == 0 || v.direction == 1) ? top.getClosestCol(v.x) : top.getClosestRow(v.y);
         VisualVehicle nearestEm = null;
@@ -3911,6 +3993,24 @@ public class CitySimulationGUI {
                         && (other.direction != self.direction || other.laneIndex == 0)) {
                     continue;
                 }
+                // (a2) self na faixa 0 a virar à direita e other no mesmo sentido a seguir em frente (faixa 1 / corredor)
+                if (self.intent == ManeuverIntent.TURN_RIGHT && self.laneIndex == 0
+                        && other.direction == self.direction && other.intent == ManeuverIntent.GO_STRAIGHT
+                        && other.laneIndex == 1) {
+                    continue;
+                }
+                // (a3) self na faixa 1 a virar à esquerda e other no mesmo sentido na faixa 0 a seguir em frente ou virar à direita
+                if (self.intent == ManeuverIntent.TURN_LEFT && self.laneIndex == 1
+                        && other.direction == self.direction && other.laneIndex == 0
+                        && other.intent != ManeuverIntent.TURN_LEFT) {
+                    continue;
+                }
+                // (a4) self na faixa 0 em frente e other no mesmo sentido na faixa 1 a virar à esquerda
+                if (!selfTurning && self.laneIndex == 0
+                        && other.direction == self.direction && other.laneIndex == 1
+                        && other.intent == ManeuverIntent.TURN_LEFT) {
+                    continue;
+                }
                 // (b) self a virar à direita e other no sentido OPOSTO a seguir em frente ou a virar à direita
                 //     (permanecem em metades opostas do cruzamento e nunca se intersetam)
                 if (self.intent == ManeuverIntent.TURN_RIGHT && other.direction != self.direction
@@ -3934,12 +4034,8 @@ public class CitySimulationGUI {
         }
 
         // 3. Prioridade de entrada no cruzamento para o Corredor de Emergência:
-        //    um veículo normal em YIELDING_EMERGENCY nunca entra no cruzamento à frente da emergência
-        //    (evita cortar a trajetória do corredor central, especialmente viragens à direita desde a faixa 1 ou esquerda desde a faixa 0)
-        if (!self.isEmergency) {
-            if (self.yieldState == VehicleYieldState.YIELDING_EMERGENCY) {
-                return true;
-            }
+        //    um veículo sem prioridade ativa só cede entrada no cruzamento se a sua manobra cortar a trajetória da emergência
+        if (!(self.isEmergency && self.activeMission)) {
             for (VisualVehicle em : vehicles) {
                 if (em == self || em.offMapStandby || !em.isEmergency || !em.activeMission) continue;
                 int emAxis = (em.direction == 0 || em.direction == 1) ? 0 : 1;
@@ -3951,8 +4047,12 @@ public class CitySimulationGUI {
                         && emDist >= -4.0 && emDist <= 90.0) {
                     return true;
                 }
+                if (self.intent == ManeuverIntent.TURN_RIGHT && self.direction == em.direction && self.laneIndex == 1
+                        && emDist >= -4.0 && emDist <= 90.0) {
+                    return true;
+                }
 
-                if (em.intent != ManeuverIntent.GO_STRAIGHT && emDist >= -4.0 && emDist <= 10.0) {
+                if (em.intent != ManeuverIntent.GO_STRAIGHT && emDist >= -4.0 && emDist <= 20.0) {
                     if (em.intent == ManeuverIntent.TURN_LEFT && self.direction != em.direction) {
                         return true;
                     }
@@ -4011,9 +4111,9 @@ public class CitySimulationGUI {
             }
         }
 
-        // 2. Veículo regular em YIELDING_EMERGENCY (Corredor de Emergência PT):
+        // 2. Veículo sem prioridade ativa em YIELDING_EMERGENCY (Corredor de Emergência PT):
         //    faixa 0 encosta à berma direita (-5px / +5px), faixa 1 encosta ao separador central (+5px / -5px)
-        if (!v.isEmergency && v.yieldState == VehicleYieldState.YIELDING_EMERGENCY) {
+        if (!(v.isEmergency && v.activeMission) && v.yieldState == VehicleYieldState.YIELDING_EMERGENCY) {
             if (!v.yieldRecorded) {
                 totalYieldsInitiated.incrementAndGet();
                 v.yieldRecorded = true;
@@ -4070,7 +4170,7 @@ public class CitySimulationGUI {
         boolean alreadyOffCenter = Math.abs(currentCoord - ownLaneCenter) > 0.25;
 
         // Não muda de faixa durante aproximação de emergência no mesmo corredor (mantém o corredor central estável)
-        if (!v.isEmergency && hasActiveEmergencyOnCorridor(v, top, corridor)) {
+        if (!(v.isEmergency && v.activeMission) && hasActiveEmergencyOnCorridor(v, top, corridor)) {
             if (alreadyOffCenter) {
                 recenterVehicleToCurrentLane(v, top);
             }
@@ -4212,7 +4312,14 @@ public class CitySimulationGUI {
         for (VisualVehicle other : vehicles) {
             if (other.offMapStandby) continue;
             int otherAxis = (other.direction == 0 || other.direction == 1) ? 0 : 1;
-            if (otherAxis == emAxis) continue;
+            if (otherAxis == emAxis) {
+                // Também bloqueia passagem no vermelho se houver veículo no eixo oposto a virar à esquerda na caixa
+                if (other.inIntersection && other.activeIntersection == interIdx
+                        && other.intent == ManeuverIntent.TURN_LEFT) {
+                    return false;
+                }
+                continue;
+            }
             if (other.crossingIntersection == interIdx || (other.inIntersection && other.activeIntersection == interIdx)) {
                 return false;
             }
@@ -4410,7 +4517,7 @@ public class CitySimulationGUI {
     }
 
     private void alignVehicleLaneWithIntent(VisualVehicle v, NetworkTopologyConfig top) {
-        int desiredLane = v.isEmergency
+        int desiredLane = (v.isEmergency && v.activeMission)
                 ? (v.intent == ManeuverIntent.TURN_RIGHT ? 0 : 1)
                 : (v.intent == ManeuverIntent.TURN_RIGHT ? 0
                 : (v.intent == ManeuverIntent.TURN_LEFT ? 1 : v.laneIndex));
@@ -4439,7 +4546,7 @@ public class CitySimulationGUI {
         int iy = top.getIntersectionY(interIdx);
         int rw = top.getRoadWidth();
         int lw = top.getLaneWidth();
-        int outLane = v.isEmergency
+        int outLane = (v.isEmergency && v.activeMission)
                 ? ((v.intent == ManeuverIntent.TURN_RIGHT && v.laneIndex == 0) ? 0
                 : (v.intent == ManeuverIntent.GO_STRAIGHT ? v.laneIndex : 1))
                 : ((v.intent == ManeuverIntent.TURN_RIGHT) ? 0
@@ -4481,7 +4588,7 @@ public class CitySimulationGUI {
                 if (v.isEmergency && v.activeMission && other.currentSpeed >= 0.45) {
                     continue;
                 }
-                if (!v.isEmergency && other.currentSpeed >= 1.2 && longDist > 20.0) {
+                if (!(v.isEmergency && v.activeMission) && other.currentSpeed >= 0.85 && longDist > 22.0) {
                     continue;
                 }
                 return true;
@@ -4495,8 +4602,8 @@ public class CitySimulationGUI {
         int wh = top.getWorldHeight();
         boolean exitedBoundary = (v.y > wh + 25) || (v.y < -35) || (v.x > ww + 25) || (v.x < -35);
 
-        // Opção 1: Viatura de emergência concluiu a missão e saiu fisicamente do mapa -> entra em standby fora do mapa
-        if (exitedBoundary && v.isEmergency && v.exitingMap) {
+        // Opção 1: Viatura de emergência em missão concluiu a missão e saiu fisicamente do mapa -> standby fora do mapa
+        if (exitedBoundary && v.isEmergency && v.activeMission && v.exitingMap) {
             enterEmergencyOffMapStandby(v, top);
             return;
         }
@@ -4518,7 +4625,7 @@ public class CitySimulationGUI {
         }
 
         if (wrapped) {
-            if (v.isEmergency) {
+            if (v.isEmergency && v.activeMission) {
                 v.laneIndex = 1;
             }
             int corridor = (v.direction == 0 || v.direction == 1) ? top.getClosestCol(v.x) : top.getClosestRow(v.y);
@@ -4835,10 +4942,20 @@ public class CitySimulationGUI {
         double nextProgress = v.turnProgress + (curveSpeed / 45.0);
 
         if (nextProgress >= 1.0) {
-            if (isMoveBlockedByCollision(v, v.turnEndX, v.turnEndY, v.turnTargetAngle)) {
-                v.currentSpeed = 0.0;
-                v.isBraking = true;
-                return;
+            boolean endBlocked = isMoveBlockedByCollision(v, v.turnEndX, v.turnEndY, v.turnTargetAngle);
+            boolean finalizeInPlace = false;
+            if (endBlocked) {
+                // Evita bloqueio permanente de um cruzamento inteiro quando a ponta da saída já foi quase atingida
+                // mas um veículo à frente impede avançar os últimos píxeis até turnEnd.
+                double distToEnd = Math.hypot(v.turnEndX - v.x, v.turnEndY - v.y);
+                if (distToEnd <= 16.0 && !isMoveBlockedByCollision(v, v.x, v.y, v.turnTargetAngle)) {
+                    finalizeInPlace = true;
+                } else {
+                    v.turnProgress = Math.max(v.turnProgress, 0.99);
+                    v.currentSpeed = 0.0;
+                    v.isBraking = true;
+                    return;
+                }
             }
             int completedInter = v.activeIntersection;
             v.turnProgress = 1.0;
@@ -4846,8 +4963,10 @@ public class CitySimulationGUI {
             v.isBraking = false;
             recordIntersectionCrossing(v, completedInter);
             v.activeIntersection = -1;
-            v.x = v.turnEndX;
-            v.y = v.turnEndY;
+            if (!finalizeInPlace) {
+                v.x = v.turnEndX;
+                v.y = v.turnEndY;
+            }
             v.headingAngle = v.turnTargetAngle;
 
             if (Math.abs(v.turnTargetAngle - 0.0) < 0.1) v.direction = 2; // W->E
@@ -4885,6 +5004,21 @@ public class CitySimulationGUI {
             // tenta alinhar já com o ângulo reto de saída para concluir a curva sem ficar congelado na diagonal
             if (t >= 0.70 && !isMoveBlockedByCollision(v, nextX, nextY, v.turnTargetAngle)) {
                 nextAngle = v.turnTargetAngle;
+            } else if (t >= 0.80 && Math.hypot(v.turnEndX - v.x, v.turnEndY - v.y) <= 18.0
+                    && !isMoveBlockedByCollision(v, v.x, v.y, v.turnTargetAngle)) {
+                int completedInter = v.activeIntersection;
+                v.turnProgress = 1.0;
+                v.inIntersection = false;
+                v.isBraking = false;
+                recordIntersectionCrossing(v, completedInter);
+                v.activeIntersection = -1;
+                v.headingAngle = v.turnTargetAngle;
+                if (Math.abs(v.turnTargetAngle - 0.0) < 0.1) v.direction = 2;
+                else if (Math.abs(v.turnTargetAngle - Math.PI / 2.0) < 0.1) v.direction = 0;
+                else if (Math.abs(v.turnTargetAngle - Math.PI) < 0.1 || Math.abs(v.turnTargetAngle + Math.PI) < 0.1) v.direction = 3;
+                else if (Math.abs(v.turnTargetAngle + Math.PI / 2.0) < 0.1) v.direction = 1;
+                onVehicleExitedIntersection(v, completedInter);
+                return;
             } else {
                 v.currentSpeed = 0.0;
                 v.isBraking = true;
@@ -5465,8 +5599,8 @@ public class CitySimulationGUI {
                     g2.fillRect(-vLength / 2, vWidth / 2 - 4, 2, 2);
                 }
 
-                // Sirene rotativa para veículos prioritários (Ambulância, Bombeiros, Polícia)
-                if (v.isEmergency) {
+                // Sirene rotativa apenas quando a viatura prioritária está em missão ativa
+                if (v.isEmergency && v.activeMission) {
                     g2.setColor(strobe ? colSirenBlue : colSirenRed);
                     g2.fillOval(-3, -3, 6, 6);
                 }
@@ -5479,7 +5613,7 @@ public class CitySimulationGUI {
                     String labelIntent = (v.intent == ManeuverIntent.TURN_RIGHT) ? "[R]"
                             : (v.intent == ManeuverIntent.TURN_LEFT ? "[L]" : "[S]");
                     String destTag = " -> C" + (v.destinationIntersectionId + 1);
-                    String speedTag = " (" + (Math.round(v.currentSpeed * 100.0) / 10.0) + " km/h)";
+                    String speedTag = " (" + (Math.round(v.currentSpeed * SPEED_DISPLAY_KMH_PER_PX_TICK * 10.0) / 10.0) + " km/h)";
                     String fullTag = v.id + " " + labelIntent + destTag + speedTag;
                     int tagW = g2.getFontMetrics().stringWidth(fullTag);
                     int tagX = (int) Math.round(v.x) - tagW / 2;
@@ -5624,7 +5758,8 @@ public class CitySimulationGUI {
             int jadeAgents = FleetLifecycleManager.getInstance().getLiveJadeAgentsCount();
 
             // Badges de Telemetria
-            drawBadge(g2, hudX + 235, hudY + 10, "NORMAIS", normalCars + "/" + FleetLifecycleManager.MAX_NORMAL_VEHICLES, colBadgeNorm);
+            int totalFleet = normalCars + priorityTotal;
+            drawBadge(g2, hudX + 235, hudY + 10, "FROTA", totalFleet + "/" + FleetLifecycleManager.MAX_TOTAL_VEHICLES, colBadgeNorm);
             drawBadge(g2, hudX + 312, hudY + 10, "PRIORIT.", priorityOnMap + "/" + priorityTotal, colBadgePrio);
             drawBadge(g2, hudX + 372, hudY + 10, "JADE", String.valueOf(jadeAgents > 0 ? jadeAgents : vehicles.size()), colBadgeJade);
             drawBadge(g2, hudX + 422, hudY + 10, "PARADOS", String.valueOf(stoppedCars), (stoppedCars > 0) ? colBadgeStop : colBadgeGo);

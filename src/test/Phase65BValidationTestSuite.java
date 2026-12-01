@@ -7,6 +7,7 @@ import agents.VehicleAgent;
 import environment.CitySimulationGUI;
 import environment.CitySimulationGUI.LightState;
 import environment.CorridorDefinition;
+import environment.FleetLifecycleManager;
 import environment.HeadlessTrafficSimulator;
 import environment.IntersectionSafetyAuthority;
 import environment.IntersectionSafetyAuthority.ControlMode;
@@ -619,13 +620,13 @@ public class Phase65BValidationTestSuite {
         // -------------------------------------------------------------
         try {
             int semaforos = 9 * 2; // 18
-            int veiculosNormais = 50;
-            int emergencias = 3;
+            int veiculosNormais = FleetLifecycleManager.DEFAULT_INITIAL_NORMAL_VEHICLES_3X3; // 47
+            int emergencias = FleetLifecycleManager.DEFAULT_INITIAL_PRIORITY_VEHICLES_3X3; // 3
             int coordenadores = 2; // Central + Disruption
             int totalAgentes = semaforos + veiculosNormais + emergencias + coordenadores;
-            boolean passed = totalAgentes == 73;
-            reportTest("T31", "Estrutura do sistema com 73 agentes JADE autonomos", passed,
-                    "18 semaforos + 50 carros + 3 emergencias + 2 centrais = 73 agentes");
+            boolean passed = (veiculosNormais + emergencias == 50) && (totalAgentes == 70);
+            reportTest("T31", "Estrutura do sistema com 70 agentes JADE autonomos (50 veiculos no teto global)", passed,
+                    "18 semaforos + 47 carros + 3 emergencias + 2 centrais = 70 agentes");
         } catch (Exception e) {
             reportTest("T31", "Funcionamento com 73 agentes JADE", false, "Excecao: " + e.getMessage());
         }
